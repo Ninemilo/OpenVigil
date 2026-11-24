@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -29,10 +30,13 @@ def settings():
     )
 
 
-def test_setup_uses_actual_unique_migration_head_and_explicit_script_directory():
+@pytest.mark.filterwarnings("error:No path_separator found in configuration:DeprecationWarning")
+def test_setup_uses_actual_unique_migration_head_and_explicit_script_directory(monkeypatch):
     config = setup.migration_config()
     assert Path(config.get_main_option("script_location")) == setup.ROOT / "backend/alembic"
+    monkeypatch.setattr(sys, "path", sys.path.copy())
     heads = ScriptDirectory.from_config(config).get_heads()
+    assert Path(sys.path[0]) == setup.ROOT / "backend/src"
     assert heads == ["0033_knowledge_numeric_review"]
 
 

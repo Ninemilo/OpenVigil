@@ -81,7 +81,7 @@ test("field technician gets capability-aware desktop/mobile navigation, refresh,
   }));
   expect(JSON.stringify(storage)).not.toMatch(/field_technician|platform\.manage|bearer|token/i);
 
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 320, height: 844 });
   await page.reload();
   await expect(page.locator('[data-authenticated-subject="user-field"]')).toBeVisible();
   await page.getByRole("button", { name: "打开导航" }).click();
@@ -91,6 +91,7 @@ test("field technician gets capability-aware desktop/mobile navigation, refresh,
 
   const signOut = page.locator('a[title="安全退出 OpenVigil"]');
   await expect(signOut).toHaveAttribute("href", "/signout-with-chatgpt?return_to=%2F");
+  await expect(signOut).toBeInViewport({ ratio: 1 });
   await signOut.click();
   await expect(page).toHaveURL(/\/signout-with-chatgpt\?return_to=%2F$/);
   await expect(page.getByRole("heading", { name: "Sites dispatcher sign-out" })).toBeVisible();

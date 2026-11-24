@@ -58,4 +58,17 @@ test("notification toggle and Escape preserve the original three demo links", as
   await expect(popover).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(popover).toHaveCount(0);
+
+  await page.setViewportSize({ width: 320, height: 700 });
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await toggle.click();
+  await expect(popover).toBeInViewport({ ratio: 1 });
+  const topbarBottom = await page
+    .locator("header.topbar")
+    .evaluate((element) => element.getBoundingClientRect().bottom);
+  await expect
+    .poll(async () => (await popover.boundingBox())?.y ?? -1)
+    .toBeGreaterThanOrEqual(topbarBottom);
+  await toggle.click();
+  await expect(popover).toHaveCount(0);
 });
