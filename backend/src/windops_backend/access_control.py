@@ -38,6 +38,7 @@ from windops_backend.models import (
     AgentToolInvocation,
     AgentToolLink,
     Alarm,
+    AlarmGroup,
     Approval,
     AssetHealthEvent,
     AssetTwinProfile,
@@ -424,6 +425,8 @@ def domain_event_scope_clause(policy: GraphAccessPolicy) -> ColumnElement[bool]:
         return true()
 
     event = DomainEvent
+    group = AlarmGroup.__table__.alias("scope_alarm_group")
+    current_asset = Turbine.__table__.alias("scope_alarm_group_asset")
     branches: list[ColumnElement[bool]] = [
         and_(
             event.aggregate_type == "turbine",
@@ -447,7 +450,21 @@ def domain_event_scope_clause(policy: GraphAccessPolicy) -> ColumnElement[bool]:
         ),
         and_(
             event.aggregate_type == "alarm",
+            event.event_type != "alarm.group.changed",
             _alarm_id_scope_clause(policy, event.aggregate_id, event.aggregate_id),
+        ),
+        and_(
+            event.aggregate_type == "alarm",
+            event.event_type == "alarm.group.changed",
+            exists(
+                select(1)
+                .select_from(group.join(current_asset, current_asset.c.id == group.c.turbine_id))
+                .where(
+                    group.c.primary_alarm_id == event.aggregate_id,
+                    group.c.wind_farm_id == current_asset.c.wind_farm_id,
+                    turbine_scope_clause(policy, group.c.turbine_id, data_scopes="alarm"),
+                )
+            ),
         ),
         and_(
             event.aggregate_type == "mission",

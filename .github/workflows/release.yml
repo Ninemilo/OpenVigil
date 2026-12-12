@@ -7,6 +7,18 @@ on:
         description: Immutable approved release identifier
         required: true
         type: string
+      phase:
+        description: Prepare immutable images, or qualify previously prepared images
+        required: true
+        type: choice
+        default: prepare
+        options: [prepare, qualify]
+      prepare_run_id:
+        description: Successful prepare workflow run ID for qualification
+        type: string
+      prepare_attempt:
+        description: Successful prepare workflow attempt for qualification
+        type: string
 
 concurrency:
   group: release-candidate-${{ github.sha }}
@@ -27,13 +39,17 @@ jobs:
       id-token: write
       attestations: write
       checks: read
+      actions: read
     env:
       RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_PHASE: ${{ inputs.phase }}
+      OPENVIGIL_PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
+      OPENVIGIL_PREPARE_ATTEMPT: ${{ inputs.prepare_attempt }}
       IMAGE_REPOSITORY: ${{ vars.WINDOPS_IMAGE_REPOSITORY }}
-      WINDOPS_ISOLATED_RELEASE_ENV_B64: ${{ secrets.WINDOPS_ISOLATED_RELEASE_ENV_B64 }}
+      WINDOPS_ISOLATED_RELEASE_ENV_B64: ${{ inputs.phase == 'qualify' && secrets.WINDOPS_ISOLATED_RELEASE_ENV_B64 || '' }}
       WINDOPS_INDEPENDENT_EVIDENCE_URL: ${{ vars.WINDOPS_INDEPENDENT_EVIDENCE_URL }}
       WINDOPS_INDEPENDENT_EVIDENCE_SHA256: ${{ vars.WINDOPS_INDEPENDENT_EVIDENCE_SHA256 }}
-      WINDOPS_INDEPENDENT_EVIDENCE_TOKEN: ${{ secrets.WINDOPS_INDEPENDENT_EVIDENCE_TOKEN }}
+      WINDOPS_INDEPENDENT_EVIDENCE_TOKEN: ${{ inputs.phase == 'qualify' && secrets.WINDOPS_INDEPENDENT_EVIDENCE_TOKEN || '' }}
       WINDOPS_DOCUMENT_INPUTS_URL: ${{ vars.WINDOPS_DOCUMENT_INPUTS_URL }}
       WINDOPS_DOCUMENT_INPUTS_SHA256: ${{ vars.WINDOPS_DOCUMENT_INPUTS_SHA256 }}
       WINDOPS_DOCUMENT_MODEL_MANIFEST_SHA256: ${{ vars.WINDOPS_DOCUMENT_MODEL_MANIFEST_SHA256 }}
@@ -58,18 +74,45 @@ jobs:
           [[ "${RELEASE_ID}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$ ]]
           [[ ! "${RELEASE_ID,,}" =~ ^(development|unknown|unreleased)$ ]]
           [[ "${IMAGE_REPOSITORY}" =~ ^ghcr\.io/[a-z0-9._/-]+$ ]]
-          test -n "${WINDOPS_ISOLATED_RELEASE_ENV_B64}"
-          [[ "${WINDOPS_INDEPENDENT_EVIDENCE_URL}" =~ ^https:// ]]
-          [[ "${WINDOPS_INDEPENDENT_EVIDENCE_SHA256}" =~ ^[0-9a-f]{64}$ ]]
-          test -n "${WINDOPS_INDEPENDENT_EVIDENCE_TOKEN}"
+          case "${RELEASE_PHASE}" in
+            prepare)
+              test -z "${OPENVIGIL_PREPARE_RUN_ID}${OPENVIGIL_PREPARE_ATTEMPT}"
+              ;;
+            qualify)
+              [[ "${OPENVIGIL_PREPARE_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]
+              [[ "${OPENVIGIL_PREPARE_ATTEMPT}" =~ ^[1-9][0-9]{0,8}$ ]]
+              test -n "${WINDOPS_ISOLATED_RELEASE_ENV_B64}"
+              [[ "${WINDOPS_INDEPENDENT_EVIDENCE_URL}" =~ ^https:// ]]
+              [[ "${WINDOPS_INDEPENDENT_EVIDENCE_SHA256}" =~ ^[0-9a-f]{64}$ ]]
+              test -n "${WINDOPS_INDEPENDENT_EVIDENCE_TOKEN}"
+              ;;
+            *) exit 1 ;;
+          esac
           [[ "${WINDOPS_DOCUMENT_INPUTS_URL}" =~ ^https:// ]]
           [[ "${WINDOPS_DOCUMENT_INPUTS_SHA256}" =~ ^[0-9a-f]{64}$ ]]
           [[ "${WINDOPS_DOCUMENT_MODEL_MANIFEST_SHA256}" =~ ^[0-9a-f]{64}$ ]]
           test -n "${WINDOPS_DOCUMENT_INPUTS_TOKEN}"
           echo "RELEASE_STARTED_AT=$(date --utc +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_ENV}"
+          ci_evidence="$(mktemp -d "${RUNNER_TEMP}/windops-business-ci-XXXXXX")"
           gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?filter=all&per_page=100" \
             --jq '.check_runs[]' \
-            | python backend/scripts/verify_release_checks.py --sha "${GITHUB_SHA}"
+            | python backend/scripts/verify_release_checks.py --sha "${GITHUB_SHA}" \
+              --repository "${GITHUB_REPOSITORY}" --business-check-output "${ci_evidence}/check.json"
+          ci_run_id="$(jq -er '.run_id' "${ci_evidence}/check.json")"
+          ci_endpoint="repos/${GITHUB_REPOSITORY}/actions/runs/${ci_run_id}"
+          gh api "${ci_endpoint}" > "${ci_evidence}/run.json"
+          ci_attempt="$(jq -er '.run_attempt | select(type == "number" and . > 0 and . == floor)' "${ci_evidence}/run.json")"
+          gh api --paginate "${ci_endpoint}/attempts/${ci_attempt}/jobs?per_page=100" \
+            --jq '.jobs[]' > "${ci_evidence}/jobs.jsonl"
+          gh run download "${ci_run_id}" --repo "${GITHUB_REPOSITORY}" \
+            --name "business-validation-${ci_run_id}-${ci_attempt}" --dir "${ci_evidence}/artifact"
+          mkdir -p release-evidence
+          python backend/scripts/verify_business_release_evidence.py \
+            --repository "${GITHUB_REPOSITORY}" --commit-sha "${GITHUB_SHA}" --release-id "${RELEASE_ID}" \
+            --identity "${ci_evidence}/check.json" --run "${ci_evidence}/run.json" \
+            --jobs "${ci_evidence}/jobs.jsonl" --receipt "${ci_evidence}/artifact/business-matrix-receipt.json" \
+            --output release-evidence/business-ci-provenance.json
+          cp "${ci_evidence}/artifact/business-matrix-receipt.json" release-evidence/
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -133,6 +176,7 @@ jobs:
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
 
       - name: Build and push the multi-entrypoint backend image
+        if: inputs.phase == 'prepare'
         id: build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
@@ -157,6 +201,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
 
       - name: Export immutable image identity
+        if: inputs.phase == 'prepare'
         run: |
           set -euo pipefail
           [[ "${{ steps.build.outputs.digest }}" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -167,6 +212,7 @@ jobs:
           echo "EVIDENCE_SET_ID=sha256:${evidence_set_digest}" >> "${GITHUB_ENV}"
 
       - name: Build the dedicated structural image from the exact API digest
+        if: inputs.phase == 'prepare'
         id: structural-build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
@@ -184,6 +230,7 @@ jobs:
             WINDOPS_COMMIT_SHA=${{ github.sha }}
 
       - name: Export the two-image bundle identity
+        if: inputs.phase == 'prepare'
         run: |
           set -euo pipefail
           structural_digest="${{ steps.structural-build.outputs.digest }}"
@@ -195,6 +242,7 @@ jobs:
           echo "RELEASE_BUNDLE_ID=${bundle_id}" >> "${GITHUB_ENV}"
 
       - name: Publish GitHub build provenance
+        if: inputs.phase == 'prepare'
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-name: ${{ env.IMAGE_REPOSITORY }}
@@ -202,6 +250,7 @@ jobs:
           push-to-registry: true
 
       - name: Build the dedicated document image from the exact API digest
+        if: inputs.phase == 'prepare'
         id: document-build
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
@@ -219,6 +268,7 @@ jobs:
             WINDOPS_COMMIT_SHA=${{ github.sha }}
 
       - name: Export the three-image and model bundle identity
+        if: inputs.phase == 'prepare'
         run: |
           set -euo pipefail
           document_digest="${{ steps.document-build.outputs.digest }}"
@@ -229,6 +279,7 @@ jobs:
           echo "DOCUMENT_RELEASE_BUNDLE_ID=${bundle_id}" >> "${GITHUB_ENV}"
 
       - name: Publish document image build provenance
+        if: inputs.phase == 'prepare'
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-name: ${{ env.IMAGE_REPOSITORY }}-document
@@ -239,11 +290,51 @@ jobs:
         uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
 
       - name: Publish structural image build provenance
+        if: inputs.phase == 'prepare'
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-name: ${{ env.IMAGE_REPOSITORY }}-structural
           subject-digest: ${{ steps.structural-build.outputs.digest }}
           push-to-registry: true
+
+      - name: Load the immutable prepared image identities
+        if: inputs.phase == 'qualify'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prepared="$(mktemp -d "${RUNNER_TEMP}/windops-prepared-XXXXXX")"
+          endpoint="repos/${GITHUB_REPOSITORY}/actions/runs/${OPENVIGIL_PREPARE_RUN_ID}"
+          attempt="${endpoint}/attempts/${OPENVIGIL_PREPARE_ATTEMPT}"
+          name="release-prepared-${OPENVIGIL_PREPARE_RUN_ID}-${OPENVIGIL_PREPARE_ATTEMPT}"
+          gh api "${attempt}" > "${prepared}/run.json"
+          gh api --paginate "${attempt}/jobs?per_page=100" --jq '.jobs[]' > "${prepared}/jobs.jsonl"
+          gh api --paginate "${endpoint}/artifacts?name=${name}&per_page=100" --jq '.artifacts[]' \
+            | jq -es --arg name "${name}" 'map(select(.name == $name)) | length == 1 and .[0].expired == false' > /dev/null
+          gh run download "${OPENVIGIL_PREPARE_RUN_ID}" --repo "${GITHUB_REPOSITORY}" \
+            --name "${name}" --dir "${prepared}/artifact"
+          uv run --project backend python backend/scripts/verify_release_preparation.py verify \
+            --receipt "${prepared}/artifact/prepared-release.json" --run "${prepared}/run.json" \
+            --jobs "${prepared}/jobs.jsonl" --ci-provenance release-evidence/business-ci-provenance.json \
+            --policy backend/deploy/release-policy.json --output "${prepared}/images.env"
+          cat "${prepared}/images.env" >> "${GITHUB_ENV}"
+          cp "${prepared}/artifact/prepared-release.json" release-evidence/
+
+      - name: Verify build provenance for the prepared images
+        if: inputs.phase == 'qualify'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          common=(
+            --repo "${GITHUB_REPOSITORY}"
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"
+            --source-ref refs/heads/main
+            --source-digest "${GITHUB_SHA}"
+          )
+          gh attestation verify "oci://${IMAGE_REF}" "${common[@]}"
+          gh attestation verify "oci://${STRUCTURAL_IMAGE_REF}" "${common[@]}"
+          gh attestation verify "oci://${DOCUMENT_IMAGE_REF}" "${common[@]}"
 
       - name: Sign and verify the immutable image
         run: |
@@ -268,7 +359,7 @@ jobs:
       - name: Scan immutable image for blocking vulnerabilities
         uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
         with:
-          image-ref: ${{ env.IMAGE_REPOSITORY }}@${{ steps.build.outputs.digest }}
+          image-ref: ${{ env.IMAGE_REF }}
           format: json
           output: release-evidence/image-scan.json
           exit-code: "1"
@@ -278,7 +369,7 @@ jobs:
       - name: Generate SPDX SBOM
         uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
         with:
-          image-ref: ${{ env.IMAGE_REPOSITORY }}@${{ steps.build.outputs.digest }}
+          image-ref: ${{ env.IMAGE_REF }}
           format: spdx-json
           output: release-evidence/sbom.spdx.json
           exit-code: "0"
@@ -286,7 +377,7 @@ jobs:
       - name: Scan the structural image for blocking vulnerabilities
         uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
         with:
-          image-ref: ${{ env.IMAGE_REPOSITORY }}-structural@${{ steps.structural-build.outputs.digest }}
+          image-ref: ${{ env.STRUCTURAL_IMAGE_REF }}
           format: json
           output: release-evidence/structural/image-scan.json
           exit-code: "1"
@@ -296,7 +387,7 @@ jobs:
       - name: Generate the structural SPDX SBOM
         uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
         with:
-          image-ref: ${{ env.IMAGE_REPOSITORY }}-structural@${{ steps.structural-build.outputs.digest }}
+          image-ref: ${{ env.STRUCTURAL_IMAGE_REF }}
           format: spdx-json
           output: release-evidence/structural/sbom.spdx.json
           exit-code: "0"
@@ -322,7 +413,7 @@ jobs:
       - name: Scan the document image for blocking vulnerabilities
         uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
         with:
-          image-ref: ${{ env.IMAGE_REPOSITORY }}-document@${{ steps.document-build.outputs.digest }}
+          image-ref: ${{ env.DOCUMENT_IMAGE_REF }}
           format: json
           output: release-evidence/document/image-scan.json
           exit-code: "1"
@@ -332,7 +423,7 @@ jobs:
       - name: Generate the document SPDX SBOM
         uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
         with:
-          image-ref: ${{ env.IMAGE_REPOSITORY }}-document@${{ steps.document-build.outputs.digest }}
+          image-ref: ${{ env.DOCUMENT_IMAGE_REF }}
           format: spdx-json
           output: release-evidence/document/sbom.spdx.json
           exit-code: "0"
@@ -371,7 +462,37 @@ jobs:
           --policy deploy/release-policy.json
           --report ../release-evidence/container-artifact.json
 
+      - name: Verify the structural scientific runtime against the exact API parent
+        run: >-
+          uv run --project backend python -m windops_backend.operations.structural_artifact
+          --image "${STRUCTURAL_IMAGE_REF}"
+          --api-image "${IMAGE_REF}"
+          --release-id "${RELEASE_ID}"
+          --commit-sha "${GITHUB_SHA}"
+          --source-url "https://github.com/${GITHUB_REPOSITORY}"
+          --policy backend/deploy/release-policy.json
+          --lock backend/requirements.structural.txt
+          --report release-evidence/structural/container-artifact.json
+
+      - name: Record the immutable image handoff for independent acceptance
+        if: inputs.phase == 'prepare'
+        run: >-
+          uv run --project backend python backend/scripts/verify_release_preparation.py record
+          --receipt release-evidence/prepared-release.json
+          --ci-provenance release-evidence/business-ci-provenance.json
+          --policy backend/deploy/release-policy.json
+
+      - name: Publish the prepared release identity
+        if: inputs.phase == 'prepare'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-prepared-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-evidence/prepared-release.json
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Load protected isolated production configuration
+        if: inputs.phase == 'qualify'
         env:
           WINDOPS_RELEASE_ENV_PATH: ${{ runner.temp }}/windops-release.env
         run: |
@@ -385,19 +506,8 @@ jobs:
             "WINDOPS_RELEASE_COMMIT_SHA=${GITHUB_SHA}" \
             "WINDOPS_RELEASE_IMAGE_DIGEST=${IMAGE_DIGEST}" >> "${RUNNER_TEMP}/windops-release.env"
 
-      - name: Verify the structural scientific runtime against the exact API parent
-        run: >-
-          uv run --project backend python -m windops_backend.operations.structural_artifact
-          --image "${STRUCTURAL_IMAGE_REF}"
-          --api-image "${IMAGE_REF}"
-          --release-id "${RELEASE_ID}"
-          --commit-sha "${GITHUB_SHA}"
-          --source-url "https://github.com/${GITHUB_REPOSITORY}"
-          --policy backend/deploy/release-policy.json
-          --lock backend/requirements.structural.txt
-          --report release-evidence/structural/container-artifact.json
-
       - name: Run production migration and dependency readiness from the built image
+        if: inputs.phase == 'qualify'
         working-directory: backend
         run: >-
           uv run windops-release-smoke
@@ -410,10 +520,11 @@ jobs:
           --report ../release-evidence/release-image-smoke.json
 
       - name: Run checkpoint, resume, and idempotency smoke in the built CARE workload
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
-          smoke_dir="${RUNNER_TEMP}/windops-care-workload-smoke"
-          mkdir -p "${smoke_dir}"
+          smoke_dir="$(mktemp -d "${RUNNER_TEMP:?}/windops-care-workload-smoke-XXXXXX")"
+          trap 'sudo rm -rf -- "${smoke_dir}"' EXIT
           sudo chown 10001:10001 "${smoke_dir}"
           docker run --rm \
             --user 10001:10001 \
@@ -434,11 +545,12 @@ jobs:
             --workspace /care/work/pipeline \
             --requirements-lock /app/requirements.container.txt \
             --report /care/work/care-execution-plane-smoke.json
+          # The non-root container writes a private report and workspace.
+          sudo chown -hR -- "$(id -u):$(id -g)" "${smoke_dir}"
           cp "${smoke_dir}/care-execution-plane-smoke.json" release-evidence/
-          test "${smoke_dir}" = "${RUNNER_TEMP}/windops-care-workload-smoke"
-          rm -rf -- "${smoke_dir}"
 
       - name: Render and verify all Kubernetes workloads at the exact digest
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           kubectl kustomize backend/deploy/kubernetes > release-evidence/kustomize-base.yaml
@@ -460,6 +572,7 @@ jobs:
           fi
 
       - name: Run non-skipped isolated production dependency acceptance
+        if: inputs.phase == 'qualify'
         working-directory: backend
         env:
           WINDOPS_RUN_EXTERNAL_RELEASE_TESTS: "1"
@@ -470,6 +583,7 @@ jobs:
           -q
 
       - name: Render and verify the two-image structural deployment
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           kubectl kustomize backend/deploy/hybrid-tower > release-evidence/structural/kustomize-base.yaml
@@ -492,6 +606,7 @@ jobs:
             > release-evidence/structural/runtime-bindings.env
 
       - name: Render and verify the three-image document deployment
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           kubectl kustomize backend/deploy/document-parser > release-evidence/document/kustomize-base.yaml
@@ -521,10 +636,11 @@ jobs:
             > release-evidence/document/runtime-bindings.env
 
       - name: Create a verified backup from the release image
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
-          backup_dir="${RUNNER_TEMP}/windops-release-backup"
-          mkdir -p "${backup_dir}"
+          backup_dir="$(mktemp -d "${RUNNER_TEMP:?}/windops-release-backup-XXXXXX")"
+          trap 'sudo rm -rf -- "${backup_dir}"' EXIT
           sudo chown 10001:10001 "${backup_dir}"
           docker run --rm \
             --user 10001:10001 \
@@ -535,15 +651,15 @@ jobs:
             --env-file "${RUNNER_TEMP}/windops-release.env" \
             --volume "${backup_dir}:/evidence" \
             "${IMAGE_REF}" windops-backup --output-dir /evidence
+          sudo chown -hR -- "$(id -u):$(id -g)" "${backup_dir}"
           test -n "$(find "${backup_dir}" -type f -print -quit)"
           find "${backup_dir}" -type f -print0 \
             | sort -z \
             | xargs -0 sha256sum \
             > release-evidence/backup-verification.sha256
-          test "${backup_dir}" = "${RUNNER_TEMP}/windops-release-backup"
-          rm -rf -- "${backup_dir}"
 
       - name: Record backend-to-Sites immutable release bindings
+        if: inputs.phase == 'qualify'
         run: |
           printf '%s\n' \
             "WINDOPS_BACKEND_EXPECTED_RELEASE_ID=${RELEASE_ID}" \
@@ -552,6 +668,7 @@ jobs:
             > release-evidence/sites-release-bindings.env
 
       - name: Stage content-addressed independently reviewed gates
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           archive="${RUNNER_TEMP}/windops-independent-release-evidence.zip"
@@ -567,6 +684,7 @@ jobs:
           rm -f -- "${archive}"
 
       - name: Verify protected full-scale CARE acceptance for this image
+        if: inputs.phase == 'qualify'
         run: >-
           uv run --project backend windops-care-fullscale-acceptance
           --evidence release-evidence/artifacts/care/care-full-scale-release-evidence.json
@@ -578,6 +696,7 @@ jobs:
           --report release-evidence/care-full-scale-acceptance.json
 
       - name: Standardize image, supply-chain, deployment, and production-runtime reports
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           approval_reference="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
@@ -630,11 +749,14 @@ jobs:
             --gate external_release --target isolated-production-candidate \
             --tool-name windops-release-smoke --tool-version 2 \
             --artifact release-image-smoke.json=application/json \
+            --artifact business-ci-provenance.json=application/json \
+            --artifact business-matrix-receipt.json=application/json \
+            --artifact prepared-release.json=application/json \
             --artifact external-release-junit.xml=application/xml \
             --artifact care-execution-plane-smoke.json=application/json \
             --artifact care-full-scale-acceptance.json=application/json \
             --artifact artifacts/care/care-full-scale-release-evidence.json=application/json \
-            --check dependency_readiness=release-image-smoke.json,external-release-junit.xml \
+            --check dependency_readiness=release-image-smoke.json,external-release-junit.xml,business-ci-provenance.json,business-matrix-receipt.json,prepared-release.json \
             --check protected_metrics=external-release-junit.xml \
             --check object_roundtrip=external-release-junit.xml \
             --check embedding_provider=external-release-junit.xml \
@@ -644,6 +766,7 @@ jobs:
             --check care_full_scale_acceptance=care-full-scale-acceptance.json,artifacts/care/care-full-scale-release-evidence.json
 
       - name: Assemble the exact eleven-gate release manifest
+        if: inputs.phase == 'qualify'
         run: >-
           uv run --project backend windops-release-evidence assemble
           --evidence-dir release-evidence
@@ -653,6 +776,7 @@ jobs:
           --evidence-set-id "${EVIDENCE_SET_ID}"
 
       - name: Qualify only through the final release verifier
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           test ! -e release-evidence/release-qualification.json
@@ -669,6 +793,7 @@ jobs:
             release-evidence/release-qualification.json
 
       - name: Qualify the complete API and structural image bundle
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           uv run --project backend python -m windops_backend.operations.hybrid_release_gate \
@@ -685,6 +810,7 @@ jobs:
             release-evidence/hybrid-release-qualification.json
 
       - name: Qualify all three images and the document model bundle
+        if: inputs.phase == 'qualify'
         run: |
           set -euo pipefail
           uv run --project backend python -m windops_backend.operations.document_release_gate \
@@ -708,14 +834,14 @@ jobs:
             release-evidence/document-release-qualification.json
 
       - name: Remove decoded protected configuration
-        if: always()
+        if: always() && inputs.phase == 'qualify'
         run: rm -f "${RUNNER_TEMP}/windops-release.env"
 
       - name: Preserve immutable release candidate evidence
-        if: always()
+        if: always() && inputs.phase == 'qualify'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-candidate-${{ github.sha }}
+          name: release-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-evidence
           if-no-files-found: error
           retention-days: 90

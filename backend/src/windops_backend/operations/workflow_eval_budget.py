@@ -14,9 +14,12 @@ import asyncio
 import hashlib
 import json
 import math
-from collections.abc import Awaitable, Callable, Mapping
+import re
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from threading import RLock
 from time import perf_counter
 from typing import Any, Literal, NoReturn, TypeGuard
@@ -26,6 +29,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 RequestKind = Literal["completion", "embedding"]
 Transport = Callable[..., Awaitable[Any]]
 MILLION = Decimal(1_000_000)
+CASE_ATTRIBUTION_SCHEMA = "openvigil.workflow-eval-case-cost.v1"
+LEDGER_PRECISION = 64
 
 
 class ModelRate(BaseModel):
@@ -104,11 +109,16 @@ class WorkflowBudgetError(RuntimeError):
 
 
 def _amount(value: Decimal) -> str:
-    return format(value, "f")
+    return format(value.normalize(), "f")
 
 
 def _integer(value: Any) -> TypeGuard[int]:
     return type(value) is int and 0 <= value <= 2**63 - 1
+
+
+def receipt_prefix_sha256(receipts: list[dict[str, Any]]) -> str:
+    encoded = json.dumps(receipts, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 class WorkflowEvalBudget:
@@ -118,6 +128,7 @@ class WorkflowEvalBudget:
         limits: WorkflowBudgetLimits,
         *,
         clock: Callable[[], float] = perf_counter,
+        require_case_scope: bool = False,
     ) -> None:
         self.rate_card = rate_card
         self.limits = limits
@@ -131,6 +142,11 @@ class WorkflowEvalBudget:
         if not math.isfinite(self._started):
             raise ValueError("budget clock must be finite")
         self._lock = RLock()
+        self._require_case_scope = require_case_scope
+        self._active_case: tuple[str, str] | None = None
+        self._case_context: ContextVar[tuple[str, str] | None] = ContextVar(
+            "workflow_eval_cost_case", default=None
+        )
         self._halt_reason: str | None = None
         self._breach = False
         self._receipts: list[dict[str, Any]] = []
@@ -140,6 +156,29 @@ class WorkflowEvalBudget:
         self._known_prompt_tokens = 0
         self._known_output_tokens = 0
         self._reserved_output_tokens = 0
+
+    @contextmanager
+    def for_case(self, case_id: str, input_sha256: str) -> Iterator[None]:
+        """Bind reservations to the active case across awaited provider calls."""
+        if not self._require_case_scope:
+            yield
+            return
+        binding = (case_id, input_sha256)
+        with self._lock:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", case_id) or not re.fullmatch(
+                r"[a-f0-9]{64}", input_sha256
+            ):
+                self._deny("invalid_budget_case_identity")
+            if self._active_case is not None:
+                self._deny("overlapping_budget_case")
+            self._active_case = binding
+        token = self._case_context.set(binding)
+        try:
+            yield
+        finally:
+            self._case_context.reset(token)
+            with self._lock:
+                self._active_case = None
 
     def remaining_seconds(self) -> float:
         """The runner also uses this to bound the entire workflow, including local work."""
@@ -176,9 +215,12 @@ class WorkflowEvalBudget:
         return embedding
 
     def _reserve(self, kind: RequestKind, kwargs: dict[str, Any]) -> tuple[int, ModelRate, float]:
-        with self._lock:
+        with self._lock, localcontext(prec=LEDGER_PRECISION):
             if self._halt_reason is not None:
                 raise WorkflowBudgetError("budget_halted")
+            binding = self._case_context.get()
+            if self._require_case_scope and (binding is None or binding is not self._active_case):
+                self._deny("unbound_budget_case")
             remaining = self.remaining_seconds()
             if remaining <= 0:
                 self._deny("total_time_limit")
@@ -268,28 +310,29 @@ class WorkflowEvalBudget:
             self._reserved_cost += reserved
             self._reserved_output_tokens += maximum_output
             # Unknown usage is null, never a synthetic zero token bill.
-            self._receipts.append(
-                dict(
-                    request_index=len(self._receipts),
-                    kind=kind,
-                    model=model,
-                    status="reserved",
-                    request_sha256=hashlib.sha256(encoded).hexdigest(),
-                    input_bytes=input_bytes,
-                    input_capacity_tokens=rate.input_capacity_tokens,
-                    input_items=input_items,
-                    reserved_input_tokens=reserved_input_tokens,
-                    input_capacity_evidence_sha256=rate.input_capacity_evidence_sha256,
-                    max_output_tokens=maximum_output,
-                    timeout_seconds=timeout,
-                    reservation_basis="full_declared_model_input_capacity",
-                    reserved_cost=_amount(reserved),
-                    cost=None,
-                    token_usage=None,
-                    response_model=None,
-                    reported_usage=None,
-                )
+            receipt = dict(
+                request_index=len(self._receipts),
+                kind=kind,
+                model=model,
+                status="reserved",
+                request_sha256=hashlib.sha256(encoded).hexdigest(),
+                input_bytes=input_bytes,
+                input_capacity_tokens=rate.input_capacity_tokens,
+                input_items=input_items,
+                reserved_input_tokens=reserved_input_tokens,
+                input_capacity_evidence_sha256=rate.input_capacity_evidence_sha256,
+                max_output_tokens=maximum_output,
+                timeout_seconds=timeout,
+                reservation_basis="full_declared_model_input_capacity",
+                reserved_cost=_amount(reserved),
+                cost=None,
+                token_usage=None,
+                response_model=None,
+                reported_usage=None,
             )
+            if binding is not None:
+                receipt.update(case_id=binding[0], input_case_sha256=binding[1])
+            self._receipts.append(receipt)
             return len(self._receipts) - 1, rate, timeout
 
     def _uncertain(self, index: int, code: str) -> None:
@@ -327,7 +370,7 @@ class WorkflowEvalBudget:
         return response
 
     def _settle(self, index: int, rate: ModelRate, response: Any) -> None:
-        with self._lock:
+        with self._lock, localcontext(prec=LEDGER_PRECISION):
             returned_model = getattr(response, "model", None)
             receipt = self._receipts[index]
             receipt["response_model"] = (
@@ -391,13 +434,23 @@ class WorkflowEvalBudget:
                 self._breach = True
                 self._deny("budget_breach")
 
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
+    def snapshot(self, *, include_receipts: bool = True) -> dict[str, Any]:
+        with self._lock, localcontext(prec=LEDGER_PRECISION):
             elapsed = self._clock() - self._started
             unknown = sum(receipt["status"] == "unknown" for receipt in self._receipts)
             pending = sum(receipt["status"] == "reserved" for receipt in self._receipts)
+            receipt_evidence = (
+                {"receipts": json.loads(json.dumps(self._receipts))}
+                if include_receipts
+                else {"receipt_prefix_sha256": receipt_prefix_sha256(self._receipts)}
+            )
             return {
                 "schema_version": "openvigil.workflow-eval-budget.v1",
+                **(
+                    {"case_attribution_schema_version": CASE_ATTRIBUTION_SCHEMA}
+                    if self._require_case_scope
+                    else {}
+                ),
                 "rate_card_sha256": self._rate_sha256,
                 "currency": self.rate_card.currency,
                 "limits": self.limits.model_dump(mode="json"),
@@ -423,5 +476,5 @@ class WorkflowEvalBudget:
                 if unknown or pending or self._breach or self._halt_reason is not None
                 else "COMPLETE",
                 "billing_guarantee": False,
-                "receipts": json.loads(json.dumps(self._receipts)),
+                **receipt_evidence,
             }

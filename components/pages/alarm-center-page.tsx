@@ -28,6 +28,8 @@ import { asText, cn } from "@/lib/utils";
 import { useDemoWorkflow } from "@/lib/use-demo-workflow";
 import { overlayClientAlarms } from "@/lib/client-workflow-overlays";
 import { AlarmDrawer } from "./alarm-center-drawer";
+import { AlarmGroupsPanel } from "./alarm-groups-panel";
+import groupStyles from "./alarm-groups-panel.module.css";
 import {
   alarmColumns,
   alarmCsvExport,
@@ -41,6 +43,7 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
   const canCommandAlarms = runtimeMode === "demo" || can("alarm.command");
   const queryClient = useQueryClient();
   const workflow = useDemoWorkflow();
+  const [showGroups, setShowGroups] = useState(false);
   const [selectedAlarmId, setSelectedAlarmId] = useState<string | null>(null);
   const [severity, setSeverity] = useState<"all" | AlarmSeverity>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | Alarm["status"]>("all");
@@ -63,14 +66,16 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
     const parameters = new URLSearchParams(window.location.search);
     const turbineId = parameters.get("turbineId")?.toUpperCase();
     const alarmId = parameters.get("alarm")?.toUpperCase();
+    const groupView = runtimeMode === "production" && parameters.get("view") === "groups";
     const timer = window.setTimeout(() => {
+      setShowGroups(groupView);
       if (turbineId) setTurbineScope(turbineId);
-      if (alarmId && alarmQuery.data?.data.some((alarm) => alarm.id === alarmId)) {
+      if (!groupView && alarmId && alarmQuery.data?.data.some((alarm) => alarm.id === alarmId)) {
         setSelectedAlarmId(alarmId);
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [alarmQuery.data?.data]);
+  }, [alarmQuery.data?.data, runtimeMode]);
   const alarmStream = useRealtimeChannel("alarms", runtimeMode === "demo");
   const productionStream = useProductionEvents({
     enabled: runtimeMode === "production",
@@ -87,7 +92,10 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
     [alarmQuery.data?.data, runtimeMode, workflow],
   );
   const mutateAlarm = useCallback(
-    async (alarm: Alarm, action: "acknowledge" | "assign") => {
+    async (
+      alarm: Pick<Alarm, "id" | "assignee" | "revision">,
+      action: "acknowledge" | "assign",
+    ) => {
       if (!canCommandAlarms) {
         setMutationError("当前角色可查看告警，但没有确认或指派权限。");
         return;
@@ -117,12 +125,13 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
               }
             : {}),
         });
-        await alarmQuery.refetch();
       } catch (error) {
         setMutationError(error instanceof Error ? error.message : "告警持久化失败");
+      } finally {
+        await queryClient.invalidateQueries({ queryKey: ["alarms"] });
       }
     },
-    [alarmQuery, canCommandAlarms, runtimeMode],
+    [canCommandAlarms, queryClient, runtimeMode],
   );
   const selectedAlarm = visibleAlarms.find((alarm) => alarm.id === selectedAlarmId) ?? null;
   const featuredAlarm =
@@ -161,6 +170,19 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
   const hasFilters =
     turbineScope !== null || severity !== "all" || statusFilter !== "all" || timeWindowHours !== 0;
 
+  function selectView(groupView: boolean) {
+    const url = new URL(window.location.href);
+    if (groupView) url.searchParams.set("view", "groups");
+    else {
+      for (const key of ["view", "start", "end"]) url.searchParams.delete(key);
+    }
+    url.searchParams.delete("alarm");
+    window.history.replaceState(window.history.state, "", url);
+    setSelectedAlarmId(null);
+    setMutationError(null);
+    setShowGroups(groupView);
+  }
+
   return (
     <AppShell runtimeMode={runtimeMode} activePath="/alarms">
       <PageHeader
@@ -170,14 +192,18 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
         breadcrumb={["智能运维", "告警中心"]}
         meta={
           <>
-            <StatusBadge
-              value="critical"
-              label={`${counts.critical} 条严重告警`}
-              tone="critical"
-              pulse
-            />
+            {!showGroups ? (
+              <StatusBadge
+                value="critical"
+                label={`${counts.critical} 条严重告警`}
+                tone="critical"
+                pulse
+              />
+            ) : null}
             <span className="page-meta-text">
-              {unresolvedCount} 个活跃告警 · {analyzingCount} 个正在 AI 分析 ·{" "}
+              {!showGroups
+                ? `${unresolvedCount} 个活跃告警 · ${analyzingCount} 个正在 AI 分析 · `
+                : ""}
               {runtimeMode === "production"
                 ? productionStream.status === "connected"
                   ? `SSE 实时 · 游标 ${productionStream.cursor ?? "同步中"}${liveAlarmId ? ` · ${liveAlarmId}` : ""}`
@@ -185,152 +211,179 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
                 : alarmStream.status === "connected"
                   ? `WS 实时 · ${liveAlarmId}`
                   : "数据快照"}
-              {mutationError ? ` · 写入失败：${mutationError}` : ""}
             </span>
+            {mutationError ? <span role="alert">写入失败 · {mutationError}</span> : null}
           </>
         }
       />
 
-      <section className="alarm-summary-grid">
-        <button
-          onClick={() => setSeverity("critical")}
-          className={cn(severity === "critical" && "active")}
-        >
-          <span className="summary-icon summary-icon--critical">
-            <AlarmTriangle size={16} />
-          </span>
-          <span>
-            <small>严重</small>
-            <strong>{counts.critical}</strong>
-          </span>
-          <em>需立即处理</em>
-        </button>
-        <button
-          onClick={() => setSeverity("major")}
-          className={cn(severity === "major" && "active")}
-        >
-          <span className="summary-icon summary-icon--warning">
-            <ShieldAlert size={16} />
-          </span>
-          <span>
-            <small>重要</small>
-            <strong>{counts.major}</strong>
-          </span>
-          <em>重点关注</em>
-        </button>
-        <button
-          onClick={() => setSeverity("warning")}
-          className={cn(severity === "warning" && "active")}
-        >
-          <span className="summary-icon summary-icon--maintenance">
-            <Activity size={16} />
-          </span>
-          <span>
-            <small>警告</small>
-            <strong>{counts.warning}</strong>
-          </span>
-          <em>趋势观察</em>
-        </button>
-        <button onClick={() => setSeverity("all")} className={cn(severity === "all" && "active")}>
-          <span className="summary-icon summary-icon--info">
-            <Bot size={16} />
-          </span>
-          <span>
-            <small>AI 已诊断</small>
-            <strong>{counts.diagnosed}</strong>
-          </span>
-          <em>已形成判断</em>
-        </button>
-      </section>
-
-      <DataTable
-        columns={alarmColumns}
-        csvExport={alarmCsvExport}
-        data={filtered}
-        emptyMessage="没有符合当前筛选条件的告警"
-        getRowId={alarmRowId}
-        initialSorting={[{ id: "triggeredAt", desc: true }]}
-        onRowActivate={(alarm) => setSelectedAlarmId(alarm.id)}
-        pageSize={8}
-        searchPlaceholder="搜索告警、机组或代码…"
-        searchTextForRow={alarmSearchText}
-        selectedRowId={selectedAlarmId ?? featuredAlarm?.id}
-        bulkActions={
-          canCommandAlarms
-            ? [
-                {
-                  label: "确认所选活跃告警",
-                  onActivate: (rows: readonly Alarm[]) => {
-                    void Promise.all(
-                      rows
-                        .filter((alarm) => alarm.status === "active")
-                        .map((alarm) => mutateAlarm(alarm, "acknowledge")),
-                    );
-                  },
-                },
-              ]
-            : []
-        }
-        filterControls={
-          <>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                const options: readonly ("all" | Alarm["status"])[] = [
-                  "all",
-                  "active",
-                  "acknowledged",
-                  "suppressed",
-                  "resolved",
-                ];
-                setStatusFilter(options[(options.indexOf(statusFilter) + 1) % options.length]);
-              }}
-            >
-              <Filter size={14} /> 状态 {statusFilter === "all" ? "全部" : statusFilter}{" "}
-              <ChevronDown size={12} />
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                const options = [0, 1, 6, 24] as const;
-                setTimeWindowHours(
-                  options[(options.indexOf(timeWindowHours) + 1) % options.length],
-                );
-              }}
-            >
-              <Clock3 size={14} /> 触发时间 {timeWindowHours ? `${timeWindowHours}H` : "全部"}{" "}
-              <ChevronDown size={12} />
-            </Button>
-            {turbineScope ? (
-              <Button variant="secondary" onClick={() => setTurbineScope(null)}>
-                机组 {turbineScope} <X size={12} />
-              </Button>
-            ) : null}
-            <Button
-              variant="ghost"
-              disabled={!hasFilters}
-              onClick={() => {
-                setSeverity("all");
-                setStatusFilter("all");
-                setTimeWindowHours(0);
-                setTurbineScope(null);
-              }}
-            >
-              清除筛选
-            </Button>
-          </>
-        }
-      />
-      {selectedAlarm ? (
-        <AlarmDrawer
-          alarm={selectedAlarm}
-          production={runtimeMode === "production"}
-          onClose={() => setSelectedAlarmId(null)}
-          onAcknowledge={() => void mutateAlarm(selectedAlarm, "acknowledge")}
-          onToggleAssignment={(alarm) => void mutateAlarm(alarm, "assign")}
-          commandsAllowed={canCommandAlarms}
-        />
+      {runtimeMode === "production" ? (
+        <div className={groupStyles.controls} role="group" aria-label="告警视图">
+          <Button
+            variant={showGroups ? "secondary" : "primary"}
+            aria-pressed={!showGroups}
+            onClick={() => selectView(false)}
+          >
+            原始告警
+          </Button>
+          <Button
+            variant={showGroups ? "primary" : "secondary"}
+            aria-pressed={showGroups}
+            onClick={() => selectView(true)}
+          >
+            聚合事件
+          </Button>
+        </div>
       ) : null}
+      {showGroups ? (
+        <AlarmGroupsPanel canCommand={canCommandAlarms} onCommand={mutateAlarm} />
+      ) : (
+        <>
+          <section className="alarm-summary-grid">
+            <button
+              onClick={() => setSeverity("critical")}
+              className={cn(severity === "critical" && "active")}
+            >
+              <span className="summary-icon summary-icon--critical">
+                <AlarmTriangle size={16} />
+              </span>
+              <span>
+                <small>严重</small>
+                <strong>{counts.critical}</strong>
+              </span>
+              <em>需立即处理</em>
+            </button>
+            <button
+              onClick={() => setSeverity("major")}
+              className={cn(severity === "major" && "active")}
+            >
+              <span className="summary-icon summary-icon--warning">
+                <ShieldAlert size={16} />
+              </span>
+              <span>
+                <small>重要</small>
+                <strong>{counts.major}</strong>
+              </span>
+              <em>重点关注</em>
+            </button>
+            <button
+              onClick={() => setSeverity("warning")}
+              className={cn(severity === "warning" && "active")}
+            >
+              <span className="summary-icon summary-icon--maintenance">
+                <Activity size={16} />
+              </span>
+              <span>
+                <small>警告</small>
+                <strong>{counts.warning}</strong>
+              </span>
+              <em>趋势观察</em>
+            </button>
+            <button
+              onClick={() => setSeverity("all")}
+              className={cn(severity === "all" && "active")}
+            >
+              <span className="summary-icon summary-icon--info">
+                <Bot size={16} />
+              </span>
+              <span>
+                <small>AI 已诊断</small>
+                <strong>{counts.diagnosed}</strong>
+              </span>
+              <em>已形成判断</em>
+            </button>
+          </section>
+
+          <DataTable
+            columns={alarmColumns}
+            csvExport={alarmCsvExport}
+            data={filtered}
+            emptyMessage="没有符合当前筛选条件的告警"
+            getRowId={alarmRowId}
+            initialSorting={[{ id: "triggeredAt", desc: true }]}
+            onRowActivate={(alarm) => setSelectedAlarmId(alarm.id)}
+            pageSize={8}
+            searchPlaceholder="搜索告警、机组或代码…"
+            searchTextForRow={alarmSearchText}
+            selectedRowId={selectedAlarmId ?? featuredAlarm?.id}
+            bulkActions={
+              canCommandAlarms
+                ? [
+                    {
+                      label: "确认所选活跃告警",
+                      onActivate: (rows: readonly Alarm[]) => {
+                        void Promise.all(
+                          rows
+                            .filter((alarm) => alarm.status === "active")
+                            .map((alarm) => mutateAlarm(alarm, "acknowledge")),
+                        );
+                      },
+                    },
+                  ]
+                : []
+            }
+            filterControls={
+              <>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const options: readonly ("all" | Alarm["status"])[] = [
+                      "all",
+                      "active",
+                      "acknowledged",
+                      "suppressed",
+                      "resolved",
+                    ];
+                    setStatusFilter(options[(options.indexOf(statusFilter) + 1) % options.length]);
+                  }}
+                >
+                  <Filter size={14} /> 状态 {statusFilter === "all" ? "全部" : statusFilter}{" "}
+                  <ChevronDown size={12} />
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const options = [0, 1, 6, 24] as const;
+                    setTimeWindowHours(
+                      options[(options.indexOf(timeWindowHours) + 1) % options.length],
+                    );
+                  }}
+                >
+                  <Clock3 size={14} /> 触发时间 {timeWindowHours ? `${timeWindowHours}H` : "全部"}{" "}
+                  <ChevronDown size={12} />
+                </Button>
+                {turbineScope ? (
+                  <Button variant="secondary" onClick={() => setTurbineScope(null)}>
+                    机组 {turbineScope} <X size={12} />
+                  </Button>
+                ) : null}
+                <Button
+                  variant="ghost"
+                  disabled={!hasFilters}
+                  onClick={() => {
+                    setSeverity("all");
+                    setStatusFilter("all");
+                    setTimeWindowHours(0);
+                    setTurbineScope(null);
+                  }}
+                >
+                  清除筛选
+                </Button>
+              </>
+            }
+          />
+          {selectedAlarm ? (
+            <AlarmDrawer
+              alarm={selectedAlarm}
+              production={runtimeMode === "production"}
+              onClose={() => setSelectedAlarmId(null)}
+              onAcknowledge={() => void mutateAlarm(selectedAlarm, "acknowledge")}
+              onToggleAssignment={(alarm) => void mutateAlarm(alarm, "assign")}
+              commandsAllowed={canCommandAlarms}
+            />
+          ) : null}
+        </>
+      )}
     </AppShell>
   );
 }

@@ -1,0 +1,63 @@
+.controls {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.panel,
+.detail {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.detail {
+  border-top: 1px solid var(--border);
+  padding-inline: 0;
+}
+.panel p,
+.list {
+  margin: 0;
+}
+.panel label {
+  color: var(--foreground-muted);
+  display: grid;
+  flex: 1 1 12rem;
+  gap: 4px;
+}
+.panel input {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  min-height: 36px;
+  min-width: 0;
+  padding-inline: 8px;
+  width: 100%;
+}
+.list {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+}
+.list > li > button[aria-expanded] {
+  align-items: center;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 8px;
+  text-align: start;
+  width: 100%;
+}
+.list > li > button[aria-expanded="true"] {
+  border-color: var(--info);
+}
+.count {
+  color: var(--foreground-muted);
+}

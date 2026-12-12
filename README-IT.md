@@ -103,7 +103,7 @@ alembic upgrade head
 windops-reference-import --reference-pack wt023
 ```
 
-L’unica revisione finale di migrazione attuale è `0033_knowledge_numeric_review`. Da `backend/`, eseguire `python scripts/verify_migration_head.py` per verificare il grafo delle migrazioni e le dichiarazioni documentate.
+L’unica revisione finale di migrazione attuale è `0035_alarm_unassigned_rule`. Da `backend/`, eseguire `python scripts/verify_migration_head.py` per verificare il grafo delle migrazioni e le dichiarazioni documentate.
 
 L’importazione di riferimento richiede la chiave `operations_manager`. Avviare poi il relay outbox, il worker Dramatiq, il worker di audit delle letture e l’API in quattro terminali distinti:
 

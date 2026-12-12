@@ -109,6 +109,7 @@ export function AlarmDrawer({
       );
   const missionHref = missionId ? `/missions/${missionId}` : `/missions`;
   const productionEvidence = productionScadaEvidence(alarm, detailQuery.data);
+  const groupingReason = detailQuery.data?.grouping_reason;
   const scadaEvidence = relatedEvidence.filter((item) =>
     ["scada-signal", "vibration-spectrum"].includes(item.type),
   );
@@ -206,6 +207,13 @@ export function AlarmDrawer({
             </Link>
           </div>
           <div className="evidence-compact-list">
+            {groupingReason ? (
+              <p className="no-evidence">
+                {groupingReason === "late_unassigned"
+                  ? "观测时间超出可归并窗口，已保留原始告警。"
+                  : "观测单位与聚合规则不匹配，已保留原始告警。"}
+              </p>
+            ) : null}
             {production ? (
               detailQuery.isPending ? (
                 <p className="no-evidence">正在读取权威告警证据…</p>

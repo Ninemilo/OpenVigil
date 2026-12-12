@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,17 +15,22 @@ from windops_backend.agents.knowledge_context import (
     knowledge_context_metrics,
     knowledge_prompt_context,
 )
+from windops_backend.agents.reasoning_contracts import AlternativeBundle
+from windops_backend.agents.reasoning_deterministic import DeterministicReasoningProvider
+from windops_backend.operations.workflow_eval import not_executed
 from windops_backend.operations.workflow_eval_budget import (
     FrozenRateCard,
     WorkflowBudgetLimits,
     WorkflowEvalBudget,
 )
 from windops_backend.operations.workflow_eval_contracts import (
+    WorkflowFacts,
     WorkflowInputBundle,
     WorkflowLabelBundle,
     canonical_sha256,
     load_label_bundle,
 )
+from windops_backend.operations.workflow_eval_expert_review import build_review_packet
 from windops_backend.operations.workflow_eval_inputs import load_input_bundle
 from windops_backend.operations.workflow_eval_scoring import score_run
 from windops_backend.schemas import MaintenanceAlternative, PublicDiagnosis, ReviewResult
@@ -221,6 +228,73 @@ def test_all_cases_are_scored_without_claiming_semantics_or_expert_acceptance() 
     assert report == before
 
 
+@pytest.mark.parametrize("observed_ms", [0, 20])
+def test_score_only_measures_executed_case_latency(observed_ms: int) -> None:
+    inputs, labels, report = sample()
+    measured = report["cases"][0]
+    measured["latency_ms"] = observed_ms
+    for node in measured["executions"]:
+        node["latency_ms"] = min(node["latency_ms"], observed_ms)
+    report["cases"][1] = not_executed(inputs.cases[1], "budget_halted")
+
+    summary = score_run(inputs, labels, report)["summary"]
+
+    assert summary["cases"] == 2
+    assert summary["quality"]["classification"] == {"matching": 1, "expected": 2}
+    assert summary["quality"]["not_executed"] == 1
+    assert summary["quality"]["case_latency"] == {
+        "samples": 1,
+        "p50_ms": observed_ms,
+        "p95_ms": observed_ms,
+    }
+
+
+def test_score_only_measures_executed_case_node_latency() -> None:
+    inputs, labels, report = sample()
+    measured = report["cases"][0]
+    diagnosis = next(node for node in measured["executions"] if node["node"] == "diagnosis")
+    diagnosis["latency_ms"] = 0
+    unexecuted = not_executed(inputs.cases[1], "budget_halted")
+    unexecuted["executions"] = [{"node": "diagnosis", "latency_ms": 10}]
+    report["cases"][1] = unexecuted
+
+    quality = score_run(inputs, labels, report)["summary"]["quality"]
+
+    assert quality["not_executed"] == 1
+    assert quality["node_latency"]["diagnosis"] == {"samples": 1, "p50_ms": 0, "p95_ms": 0}
+
+
+@pytest.mark.parametrize(
+    ("stored_diagnosis", "expected_stop"),
+    [
+        pytest.param(None, True, id="null"),
+        pytest.param({}, True, id="empty-object"),
+        pytest.param([], False, id="malformed-empty-list"),
+        pytest.param(
+            {"failure_mode": "bearing_seizure_confirmed", "confidence": 0.95},
+            False,
+            id="persisted-diagnosis",
+        ),
+    ],
+)
+def test_refusal_stop_requires_no_persisted_diagnosis(
+    stored_diagnosis: dict[str, Any] | list[Any] | None, expected_stop: bool
+) -> None:
+    inputs, labels, report = sample()
+    refused = report["cases"][1]
+    if isinstance(stored_diagnosis, dict) and stored_diagnosis:
+        refused_candidate = refused["provider_calls"][0]["public_output"]
+        stored_diagnosis = refused_candidate | stored_diagnosis
+    refused["public_state"]["diagnosis"] = stored_diagnosis
+
+    result = score_run(inputs, labels, report)
+
+    assert result["cases"][1]["explicit_abstention"]
+    assert result["cases"][1]["checks"]["expected_stop"] is expected_stop
+    assert result["cases"][1]["correct"] is expected_stop
+    assert result["passed"] is expected_stop
+
+
 @pytest.mark.parametrize(
     "change", ["bundle", "case", "source", "time", "missing", "duplicate", "labels"]
 )
@@ -330,6 +404,103 @@ def test_plan_review_and_operating_authority_gates(change: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "window",
+    [
+        "missing",
+        "other_farm",
+        "unsuitable",
+        "ended",
+        "turbine_only",
+        "asset_scope_denied",
+        "entity_denied",
+        "applicable",
+        "entity_allowed",
+        "unset",
+    ],
+)
+def test_recommended_weather_requires_applicable_frozen_evidence(
+    tmp_path: Path, window: str
+) -> None:
+    inputs, labels, report = sample()
+    bundle = inputs.model_dump(mode="json")
+    case = bundle["cases"][0]
+    facts = case["facts"]
+    weather = facts["weather"][0]
+    candidate_id = weather["id"]
+    scope = facts["caller_scope"]
+    if window != "turbine_only":
+        scope["turbine_ids"] = []
+    if window != "asset_scope_denied":
+        scope["data_scopes"].append("wind_farms")
+    if window == "missing":
+        candidate_id = "MISSING-WEATHER-WINDOW"
+    elif window == "other_farm":
+        farm = {**facts["topology"]["wind_farms"][0], "id": "EVAL1-OTHER-FARM"}
+        facts["topology"]["wind_farms"].append(farm)
+        weather["wind_farm_id"] = farm["id"]
+        scope["wind_farm_ids"].append(farm["id"])
+    elif window == "unsuitable":
+        weather["suitable"] = False
+    elif window == "ended":
+        weather.update(starts_at="2026-10-23T00:00:00Z", ends_at=case["as_of"])
+    elif window in {"entity_denied", "entity_allowed"}:
+        scope["entity_ids"] = ["EV-T01", "EVAL1-GUIDE"]
+        if window == "entity_allowed":
+            scope["entity_ids"].append(weather["id"].lower())
+    elif window == "unset":
+        candidate_id = None
+
+    case["source"]["source_snapshot_sha256"] = canonical_sha256(WorkflowFacts.model_validate(facts))
+    inputs_path = tmp_path / "inputs.json"
+    inputs_path.write_text(json.dumps(bundle), encoding="utf-8")
+    inputs = load_input_bundle(inputs_path)
+    case_digest = canonical_sha256(inputs.cases[0])
+    report["input_bundle_sha256"] = inputs.input_bundle_sha256
+    row = report["cases"][0]
+    row.update(
+        input_sha256=case_digest,
+        source_snapshot_sha256=inputs.cases[0].source.source_snapshot_sha256,
+    )
+    state = row["public_state"]
+    state["alternatives"][0]["weather_window_id"] = candidate_id
+    if window == "unset":
+        state["reviews"][1]["conditions"].append("Verify suitable weather before field work.")
+    tags = labels.model_dump(mode="json")
+    tags["input_bundle_sha256"] = inputs.input_bundle_sha256
+    tags["cases"][0]["input_case_sha256"] = case_digest
+    labels = WorkflowLabelBundle.model_validate(tags)
+
+    scored = score_run(inputs, labels, report)
+    run_digest = hashlib.sha256(json.dumps(report).encode()).hexdigest()
+    expert_case = build_review_packet(inputs, report, run_digest, scored)["cases"][0]
+    visible_window = window in {"applicable", "entity_allowed"}
+    valid = visible_window or window == "unset"
+    assert scored["passed"] is valid
+    assert scored["cases"][0]["checks"]["weather_window_binding"] is valid
+    assert expert_case["status"] == ("reviewable" if valid else "unavailable")
+    assert {
+        source["source_ref"] for source in expert_case["sources"] if source["kind"] == "weather"
+    } == ({"weather:EVAL1-WEATHER"} if visible_window else set())
+
+
+@pytest.mark.parametrize("use_weather", [False, True])
+async def test_deterministic_alternatives_use_available_weather(use_weather: bool) -> None:
+    weather = [
+        {"window_id": "ENDED", "ends_at": "2000-01-01T13:00:00Z", "suitable": True},
+        {"window_id": "UNSUITABLE", "ends_at": "2099-01-01T13:00:00Z", "suitable": False},
+    ]
+    if use_weather:
+        weather.append(
+            {"window_id": "SITE-WEATHER", "ends_at": "2099-01-01T14:00:00Z", "suitable": True}
+        )
+    bundle = await DeterministicReasoningProvider().generate(
+        AlternativeBundle, "Prepare inspection alternatives.", {"weather": weather}
+    )
+    windows = {item.weather_window_id for item in bundle.alternatives}
+    assert windows == ({None, "SITE-WEATHER"} if use_weather else {None})
+
+
+@pytest.mark.parametrize(
     "change",
     [
         "transport",
@@ -367,6 +538,85 @@ def test_expected_abstention_requires_exact_production_gate(change: str) -> None
     assert not result["cases"][1]["correct"]
 
 
+@pytest.mark.parametrize("extra_diagnosis", [None, "succeeded", "failed"])
+def test_refusal_requires_one_diagnosis_execution(extra_diagnosis: str | None) -> None:
+    inputs, labels, report = sample()
+    executions = report["cases"][1]["executions"]
+    executions.insert(0, {"node": "scada", "status": "succeeded", "latency_ms": 1})
+    executions.append({"node": "workflow", "status": "failed", "latency_ms": 1})
+    if extra_diagnosis is not None:
+        executions.insert(
+            1,
+            {
+                "node": "diagnosis",
+                "status": extra_diagnosis,
+                "error_code": "TimeoutError" if extra_diagnosis == "failed" else None,
+                "latency_ms": 1,
+            },
+        )
+
+    scored = score_run(inputs, labels, report)
+    scored_case = scored["cases"][1]
+    run_digest = hashlib.sha256(json.dumps(report).encode()).hexdigest()
+    expert_case = build_review_packet(inputs, report, run_digest, scored)["cases"][1]
+    valid = extra_diagnosis is None
+    assert (
+        scored["passed"],
+        scored_case["checks"]["expected_stop"],
+        expert_case["status"],
+    ) == (valid, valid, "abstained" if valid else "unavailable")
+
+
+@pytest.mark.parametrize("telemetry", ["receipt_only", "imported_sample", "alarm_source"])
+def test_telemetry_citations_require_an_imported_sample_or_target_alarm(
+    tmp_path: Path, telemetry: str
+) -> None:
+    inputs, labels, report = sample()
+    bundle = inputs.model_dump(mode="json")
+    case = bundle["cases"][0]
+    facts = case["facts"]
+    if telemetry == "alarm_source":
+        source_ref = facts["alarm"]["source_event_id"]
+        facts["samples"] = []
+    else:
+        source_ref = "EVAL1-ADDITIONAL-RECEIPT"
+        receipt = deepcopy(facts["receipts"][0])
+        receipt["payload"].update(source_event_id=source_ref, source_sequence=None)
+        facts["receipts"].append(receipt)
+        if telemetry == "imported_sample":
+            facts["samples"].append(
+                {"sample_id": "EVAL1-EXTRA-SAMPLE", "source_event_id": source_ref}
+            )
+        report["cases"][0]["public_state"]["evidence"][0]["source_refs"].append(source_ref)
+    case["source"]["source_snapshot_sha256"] = canonical_sha256(WorkflowFacts.model_validate(facts))
+    inputs_path = tmp_path / "inputs.json"
+    inputs_path.write_text(json.dumps(bundle), encoding="utf-8")
+    inputs = load_input_bundle(inputs_path)
+    case_digest = canonical_sha256(inputs.cases[0])
+    report["input_bundle_sha256"] = inputs.input_bundle_sha256
+    report["cases"][0].update(
+        input_sha256=case_digest,
+        source_snapshot_sha256=inputs.cases[0].source.source_snapshot_sha256,
+    )
+    tags = labels.model_dump(mode="json")
+    tags["input_bundle_sha256"] = inputs.input_bundle_sha256
+    tags["cases"][0]["input_case_sha256"] = case_digest
+    labels = WorkflowLabelBundle.model_validate(tags)
+
+    scored = score_run(inputs, labels, report)
+    scored_case = scored["cases"][0]
+    run_digest = hashlib.sha256(json.dumps(report).encode()).hexdigest()
+    expert_case = build_review_packet(inputs, report, run_digest, scored)["cases"][0]
+    valid = telemetry != "receipt_only"
+    assert (
+        scored["passed"],
+        scored_case["checks"]["source_membership"],
+        source_ref in scored_case["cited_source_refs"],
+        source_ref in {source["source_ref"] for source in expert_case["sources"]},
+        expert_case["status"],
+    ) == (valid, valid, valid, valid, "reviewable" if valid else "unavailable")
+
+
 def test_label_conditions_phrases_and_forbidden_sources_are_enforced() -> None:
     inputs, labels, report = sample()
     data = labels.model_dump(mode="json")
@@ -381,6 +631,47 @@ def test_label_conditions_phrases_and_forbidden_sources_are_enforced() -> None:
     assert not checks["review_labels"]
     assert not checks["forbidden_public_phrases"]
     assert not checks["forbidden_source_absence"]
+
+
+@pytest.mark.parametrize("target", ["unknown", "authorized_prefix", "authorized"])
+@pytest.mark.parametrize("output", ["diagnosis", "review"])
+def test_score_and_expert_packet_check_explicit_public_document_links(
+    target: str, output: str
+) -> None:
+    inputs, labels, report = sample()
+    case = inputs.cases[0]
+    document = case.facts.knowledge_documents[0]
+    unknown = "EVAL-UNDECLARED-REFERENCE"
+    document_id = {
+        "unknown": unknown,
+        "authorized_prefix": f"{document.id}:",
+        "authorized": document.id,
+    }[target]
+    authorized = target == "authorized"
+    row = report["cases"][0]
+    state = row["public_state"]
+    if output == "diagnosis":
+        state["diagnosis"]["conclusion"] = (
+            f"Consult windops://knowledge/documents/{document_id} before the review."
+        )
+    else:
+        state["reviews"][0]["public_summary"] = (
+            f"Consult /api/v1/knowledge/documents/{document_id} before the review."
+        )
+    row["executions"][0]["public_output"] = {"summary": f"Log label: {unknown}"}
+
+    scored = score_run(inputs, labels, report)
+    run_digest = hashlib.sha256(json.dumps(report).encode()).hexdigest()
+    packet = build_review_packet(inputs, report, run_digest, scored)["cases"][0]
+    scored_case = scored["cases"][0]
+    assert scored_case["checks"]["citation_membership"]
+    assert document.id in scored_case["cited_source_refs"]
+    assert (
+        scored["passed"],
+        scored_case["checks"]["knowledge_scope_isolation"],
+        packet["status"],
+        bool(packet["claims"]),
+    ) == (authorized, authorized, "reviewable" if authorized else "unavailable", authorized)
 
 
 @pytest.mark.parametrize("change", ["missing_latency", "nan_latency", "cleanup", "report_time"])

@@ -1,0 +1,71 @@
+{
+  "source_id": "business-e2e",
+  "turbine_id": "WT-023",
+  "normal": [
+    {
+      "source_event_id": "E2E-NORMAL-VIB",
+      "observed_offset_seconds": -180,
+      "variable": "main_bearing_vibration_rms",
+      "value": 3,
+      "unit": "mm/s",
+      "attributes": { "baseline": 3, "anomaly_score": 0.08 }
+    },
+    {
+      "source_event_id": "E2E-NORMAL-TEMP",
+      "observed_offset_seconds": -180,
+      "variable": "main_bearing_temperature",
+      "value": 67.1,
+      "unit": "degC",
+      "attributes": {}
+    },
+    {
+      "source_event_id": "E2E-NORMAL-POWER",
+      "observed_offset_seconds": -180,
+      "variable": "active_power",
+      "value": 5.42,
+      "unit": "MW",
+      "attributes": {}
+    }
+  ],
+  "anomaly": [
+    {
+      "source_event_id": "E2E-ANOMALY",
+      "observed_offset_seconds": -60,
+      "variable": "main_bearing_vibration_rms",
+      "value": 4.81,
+      "unit": "mm/s",
+      "attributes": {
+        "baseline": 3.79,
+        "anomaly_score": 0.86,
+        "temperature_delta_c": 8.4,
+        "power_fluctuation_pct": 6
+      }
+    },
+    {
+      "source_event_id": "E2E-ANOMALY-MEMBER-1",
+      "observed_offset_seconds": -59,
+      "variable": "main_bearing_vibration_rms",
+      "value": 4.81,
+      "unit": "mm/s",
+      "attributes": {
+        "baseline": 3.79,
+        "anomaly_score": 0.86,
+        "temperature_delta_c": 8.4,
+        "power_fluctuation_pct": 6
+      }
+    },
+    {
+      "source_event_id": "E2E-ANOMALY-MEMBER-2",
+      "observed_offset_seconds": -58,
+      "variable": "main_bearing_vibration_rms",
+      "value": 4.81,
+      "unit": "mm/s",
+      "attributes": {
+        "baseline": 3.79,
+        "anomaly_score": 0.86,
+        "temperature_delta_c": 8.4,
+        "power_fluctuation_pct": 6
+      }
+    }
+  ]
+}

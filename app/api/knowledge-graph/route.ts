@@ -36,7 +36,7 @@ function upstreamErrorResponse(status: number, body: BackendGraphResponse | null
   );
 }
 
-function invalidBackendRead(): BackendReadResult {
+function invalidBackendRead(): Extract<BackendReadResult, { ok: false }> {
   return {
     ok: false,
     response: errorResponse(
@@ -138,19 +138,18 @@ async function knowledgeGraphResponse(request: Request, read: BackendReader): Pr
     );
   }
 
-  const [summary, graph] = await Promise.all([
-    read("/knowledge-graph/summary"),
-    read(`/knowledge-graph/entities/${encodeURIComponent(entityId)}/subgraph?depth=${depth}`),
-  ]);
-  if (!summary.ok) return summary.response;
-  if (!graph.ok) return graph.response;
+  const workspace = await read(
+    `/knowledge-graph/entities/${encodeURIComponent(entityId)}/subgraph?depth=${depth}&includeSummary=true`,
+  );
+  if (!workspace.ok) return workspace.response;
+  const { data, meta } = workspace.body;
+  if (!data || typeof data !== "object" || !("summary" in data) || !("graph" in data)) {
+    return invalidBackendRead().response;
+  }
   return jsonResponse({
-    data: {
-      summary: summary.body.data,
-      graph: graph.body.data,
-    },
+    data: { summary: data.summary, graph: data.graph },
     meta: {
-      ...summary.body.meta,
+      ...meta,
       entityId,
       depth,
       proxiedFrom: "python-fastapi",

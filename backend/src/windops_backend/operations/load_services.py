@@ -302,7 +302,7 @@ class _Measurement:
             raise RuntimeError("RESOURCE_WINDOW_NOT_STARTED")
         # The budget starts before sampling starts. Waiting for the first complete
         # sample consumes it, so all HTTP work ends inside the sampled window.
-        async with asyncio.timeout(self.remaining()):
+        async with asyncio.timeout(self.remaining()) as deadline:
             if self.routes:
                 remaining = self.remaining()
                 workloads = tuple(w for w in self.profile.workloads if w in {"queries", "history"})
@@ -405,7 +405,12 @@ class _Measurement:
                 if result_backlog.outcome != "success" or not result_backlog.task_cleanup_passed:
                     self.report["failure_codes"].append("backlog_incomplete")
         self.report["measurement_elapsed_seconds"] = time.perf_counter() - self.started
-        if self.report["measurement_elapsed_seconds"] > self.profile.maximum_duration_seconds:
+        # A scheduler can retain partial results after cancellation. The event-loop timer can
+        # expire before the higher-resolution elapsed clock reaches the published duration.
+        if (
+            deadline.expired()
+            or self.report["measurement_elapsed_seconds"] > self.profile.maximum_duration_seconds
+        ):
             self.report["failure_codes"].append("measurement_deadline_exceeded")
 
     def summarize(self, resources: dict[str, Any]) -> None:

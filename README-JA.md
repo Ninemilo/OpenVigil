@@ -103,7 +103,7 @@ alembic upgrade head
 windops-reference-import --reference-pack wt023
 ```
 
-現在の唯一のマイグレーション head は `0033_knowledge_numeric_review` です。`backend/` から `python scripts/verify_migration_head.py` を実行すると、マイグレーショングラフと文書内の宣言を確認できます。
+現在の唯一のマイグレーション head は `0035_alarm_unassigned_rule` です。`backend/` から `python scripts/verify_migration_head.py` を実行すると、マイグレーショングラフと文書内の宣言を確認できます。
 
 参照データのインポートでは `operations_manager` のキーが要求されます。その後、outbox リレー、Dramatiq ワーカー、読み取り監査ワーカー、API をそれぞれ別の 4 つのターミナルで起動します。
 

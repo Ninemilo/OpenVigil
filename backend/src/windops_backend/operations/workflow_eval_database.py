@@ -12,12 +12,22 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from windops_backend import storage as _storage  # noqa: F401
-from windops_backend.models import Base
+from windops_backend.models import (
+    Base,
+    DataContractDefinition,
+    IngestReceipt,
+    IngestSource,
+    IngestSourceSecurityAudit,
+    IngestStreamState,
+    QuarantinedScadaSample,
+    ScadaSample,
+    WindFarm,
+)
 
 MIGRATION_PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION_TIMEOUT_SECONDS = 120
@@ -71,6 +81,7 @@ class OwnedEvaluationDatabase:
         self._creation_uncertain = False
         self._created_once = False
         self._schema_initialized = False
+        self._migration_default_source_removed = False
         self._open_attempted = False
         self._closed = False
         self._cleanup_passed = False
@@ -137,6 +148,7 @@ class OwnedEvaluationDatabase:
                     )
                     await self._migrate()
                     self._engine = create_async_engine(self.url)
+                    await self._normalize_migration_default_source()
                 self._schema_initialized = True
                 return self._engine
             except BaseException as error:
@@ -196,6 +208,47 @@ class OwnedEvaluationDatabase:
                     pass  # It exited between the returncode check and the kill request.
                 finally:
                     await process.wait()
+
+    async def _normalize_migration_default_source(self) -> None:
+        owner, engine = self._owned_postgres, self._engine
+        if (
+            owner is None
+            or owner != self._identity
+            or owner.admin_url is None
+            or engine is None
+            or engine.url != owner.admin_url.set(database=owner.name)
+        ):
+            raise RuntimeError(
+                "normalization requires the exact newly migrated evaluation database"
+            )
+        # Revision 0007 installs a compatibility source even into an empty database.
+        # Leave any other configuration or ingest state visible to the strict importer.
+        statement = (
+            delete(IngestSource)
+            .where(
+                IngestSource.id == "scada-default",
+                IngestSource.display_name == "Legacy normalized SCADA source",
+                IngestSource.source_kind == "rest",
+                IngestSource.enabled.is_(True),
+                IngestSource.policy == {"sequence_required": False, "max_lateness_seconds": 300},
+                IngestSource.status == "unknown",
+                IngestSource.last_seen_at.is_(None),
+                IngestSource.credential_secret_reference.is_(None),
+                IngestSource.created_at == IngestSource.updated_at,
+                select(func.count()).select_from(IngestSource).scalar_subquery() == 1,
+                ~select(IngestReceipt.source_event_id).exists(),
+                ~select(IngestSourceSecurityAudit.id).exists(),
+                ~select(IngestStreamState.source_id).exists(),
+                ~select(QuarantinedScadaSample.id).exists(),
+                ~select(ScadaSample.id).exists(),
+                ~select(DataContractDefinition.id).exists(),
+                ~select(WindFarm.id).exists(),
+            )
+            .returning(IngestSource.id)
+        )
+        async with engine.begin() as connection:
+            removed = await connection.scalar(statement)
+        self._migration_default_source_removed = removed == "scada-default"
 
     async def close(self) -> None:
         async with self._lifecycle:
@@ -270,4 +323,5 @@ class OwnedEvaluationDatabase:
             ),
             "cleanup_passed": self.cleanup_passed,
             "sqlite_evidence_retained": self.admin_url is None and self._retained_sqlite(),
+            "migration_default_source_removed": self._migration_default_source_removed,
         }

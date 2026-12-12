@@ -15,7 +15,11 @@ from windops_backend.enums import (
     TurbineStatus,
     WorkOrderStatus,
 )
-from windops_backend.errors import InvalidTransitionError, NotFoundError
+from windops_backend.errors import (
+    InvalidTransitionError,
+    NotFoundError,
+    WorkOrderTaskSchemaChangedError,
+)
 from windops_backend.models import (
     Alarm,
     KnowledgeCase,
@@ -27,8 +31,16 @@ from windops_backend.models import (
 )
 from windops_backend.outbox_commands import enqueue_knowledge_graph_projection
 from windops_backend.schemas import TaskCompletionRequest
+from windops_backend.services.alarm_grouping import close_alarm_group_for_alarm
 from windops_backend.services.events import append_domain_event
 from windops_backend.storage import ArtifactVerifier, FieldTaskEvidence
+
+
+def ensure_current_task_schema(task: WorkOrderTask, expected_version: str | None) -> None:
+    if expected_version is not None and task.schema_version != expected_version:
+        raise WorkOrderTaskSchemaChangedError(
+            "The field task measurement schema changed. Refresh it before submitting evidence."
+        )
 
 
 async def complete_task(
@@ -37,6 +49,8 @@ async def complete_task(
     task_id: str,
     request: TaskCompletionRequest,
     artifact_verifier: ArtifactVerifier,
+    *,
+    expected_schema_version: str | None = None,
 ) -> dict[str, Any]:
     work_order = await session.scalar(
         select(WorkOrder).where(WorkOrder.id == work_order_id).with_for_update()
@@ -46,6 +60,7 @@ async def complete_task(
     task = await session.get(WorkOrderTask, task_id)
     if task is None or task.work_order_id != work_order_id:
         raise NotFoundError(f"task {task_id} was not found in {work_order_id}")
+    ensure_current_task_schema(task, expected_schema_version)
     if task.status == TaskStatus.COMPLETED.value:
         return {
             "task_id": task.id,
@@ -175,6 +190,8 @@ async def complete_task(
         mission.public_state = {**mission.public_state, "workflow_status": "completed"}
         alarm = await session.get(Alarm, mission.alarm_id)
         if alarm is not None:
+            await close_alarm_group_for_alarm(session, alarm.id, observed_at=now)
+            await session.refresh(alarm, with_for_update=True)
             alarm.status = AlarmStatus.RESOLVED.value
             alarm.ai_status = "completed"
             alarm.resolved_at = now
@@ -337,8 +354,10 @@ async def complete_task(
     )
 
     return {
+        "work_order_id": work_order.id,
         "task_id": task.id,
         "task_status": task.status,
+        "schema_version": task.schema_version,
         "work_order_status": work_order.status,
         "already_completed": False,
         "workflow_finalized": finalized,

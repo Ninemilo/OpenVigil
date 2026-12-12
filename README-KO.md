@@ -103,7 +103,7 @@ alembic upgrade head
 windops-reference-import --reference-pack wt023
 ```
 
-현재 유일한 마이그레이션 head는 `0033_knowledge_numeric_review`입니다. `backend/`에서 `python scripts/verify_migration_head.py`를 실행하면 마이그레이션 그래프와 문서의 선언을 확인할 수 있습니다.
+현재 유일한 마이그레이션 head는 `0035_alarm_unassigned_rule`입니다. `backend/`에서 `python scripts/verify_migration_head.py`를 실행하면 마이그레이션 그래프와 문서의 선언을 확인할 수 있습니다.
 
 참조 데이터 가져오기는 `operations_manager` 키를 요청합니다. 이후 outbox 릴레이, Dramatiq 워커, 읽기 감사 워커와 API를 각각 별도의 터미널 4개에서 시작합니다.
 

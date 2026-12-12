@@ -1,10 +1,54 @@
 """Owned fault controller behavior; no real process or container is affected."""
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from scripts.document_e2e_evidence import verify_worker_health_evidence
 from scripts.structural_scope_evidence import OwnedInfrastructureChallenges
+
+
+@pytest.mark.parametrize(
+    ("path_suffix", "module", "helper"),
+    [
+        ("scripts", "document_e2e_evidence", "document_review_evidence"),
+        (".", "scripts.document_e2e_evidence", "scripts.document_review_evidence"),
+    ],
+    ids=["direct-script", "package"],
+)
+def test_document_evidence_imports_numeric_review_helper_in_each_entry_style(
+    path_suffix: str, module: str, helper: str
+) -> None:
+    backend = Path(__file__).resolve().parents[1]
+    check = """
+import importlib
+import sys
+
+sys.path[:0] = sys.argv[1:3]
+evidence = importlib.import_module(sys.argv[3])
+helper = importlib.import_module(sys.argv[4])
+assert evidence.document_numeric_review_evidence is helper.document_numeric_review_evidence
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            check,
+            str(backend / path_suffix),
+            str(backend / "src"),
+            module,
+            helper,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_document_controller_applies_stop_and_start_once_to_its_owned_worker(tmp_path):

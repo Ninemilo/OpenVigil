@@ -65,32 +65,58 @@ def upgrade() -> None:
     op.execute(
         sa.text(
             """
-            INSERT INTO benchmark_quality_artifacts (
-                id,
-                quality_report_id,
-                artifact_stage,
-                identity_sha256,
-                artifact_uri,
-                artifact_sha256,
-                mask_uri,
-                mask_sha256,
-                summary,
-                audit_subject,
-                created_at
-            )
-            SELECT
-                'legacy-' || substr(id, 1, 57),
-                id,
-                'legacy-migrated-v1',
-                artifact_sha256,
-                artifact_uri,
-                artifact_sha256,
-                mask_uri,
-                mask_sha256,
-                summary,
-                'migration:0027_quality_artifact_stages',
-                created_at
-            FROM benchmark_quality_reports
+            DO $migration$
+            DECLARE
+                source_report record;
+                migrated_id text;
+                digest_attempt bigint;
+            BEGIN
+                FOR source_report IN
+                    SELECT report.*,
+                           row_number() OVER (ORDER BY report.id COLLATE "C") AS report_order,
+                           row_number() OVER (
+                               PARTITION BY substr(report.id, 1, 57)
+                               ORDER BY report.id COLLATE "C"
+                           ) AS prefix_rank,
+                           row_number() OVER (
+                               PARTITION BY report.artifact_sha256
+                               ORDER BY report.id COLLATE "C"
+                           ) AS digest_rank
+                    FROM benchmark_quality_reports AS report
+                    -- Reserve existing digest identities before allocating replacements.
+                    ORDER BY digest_rank, report.id COLLATE "C"
+                LOOP
+                    migrated_id := CASE WHEN source_report.prefix_rank = 1
+                        THEN 'legacy-' || substr(source_report.id, 1, 57)
+                        ELSE 'legacy2-' || source_report.report_order::text
+                    END;
+                    digest_attempt := 0;
+                    LOOP
+                        INSERT INTO benchmark_quality_artifacts (
+                            id, quality_report_id, artifact_stage, identity_sha256,
+                            artifact_uri, artifact_sha256, mask_uri, mask_sha256, summary,
+                            audit_subject, created_at
+                        ) VALUES (
+                            migrated_id, source_report.id, 'legacy-migrated-v1',
+                            CASE WHEN source_report.digest_rank = 1 AND digest_attempt = 0
+                                THEN source_report.artifact_sha256
+                                ELSE encode(sha256(convert_to(jsonb_build_array(
+                                    'openvigil-0027-legacy-quality-artifact',
+                                    source_report.id, source_report.artifact_sha256, digest_attempt
+                                )::text, 'UTF8')), 'hex')
+                            END,
+                            source_report.artifact_uri, source_report.artifact_sha256,
+                            source_report.mask_uri, source_report.mask_sha256,
+                            source_report.summary,
+                            'migration:0027_quality_artifact_stages', source_report.created_at
+                        )
+                        ON CONFLICT ON CONSTRAINT uq_benchmark_quality_artifact_identity DO NOTHING;
+                        EXIT WHEN FOUND;
+                        digest_attempt := digest_attempt + 1;
+                    END LOOP;
+                END LOOP;
+            END;
+            $migration$;
             """
         )
     )

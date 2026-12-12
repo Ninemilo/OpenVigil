@@ -49,6 +49,14 @@ async def _current_structural_graph_policy(
     # Use the same ORM scope enforcement as governed claim reads. Related Mission,
     # structural and knowledge grants are rechecked even for unrestricted test rows.
     attach_access_policy(session, policy)
+    statement = (
+        select(EngineeringClaim)
+        .where(
+            EngineeringClaim.review_status == "approved",
+            EngineeringClaim.valid_until > utcnow(),
+        )
+        .order_by(EngineeringClaim.id)
+    )
     limits = ProjectionLimits.from_settings(settings)
     budget = _ProjectionBudget(
         replace(
@@ -56,20 +64,12 @@ async def _current_structural_graph_policy(
             max_runtime_seconds=min(limits.max_runtime_seconds, GRAPH_CLAIM_READ_TIMEOUT_SECONDS),
         )
     )
+    claims = _iter_bounded_scalar_rows(
+        session, statement, budget=budget, key_column=EngineeringClaim.id, key_attribute="id"
+    )
     identities: set[str] = set()
     try:
-        async for claim in _iter_bounded_scalar_rows(
-            session,
-            select(EngineeringClaim)
-            .where(
-                EngineeringClaim.review_status == "approved",
-                EngineeringClaim.valid_until > utcnow(),
-            )
-            .order_by(EngineeringClaim.id),
-            budget=budget,
-            key_column=EngineeringClaim.id,
-            key_attribute="id",
-        ):
+        async for claim in claims:
             budget.check_runtime()
             try:
                 cards, drift = await _sources(session, claim)
@@ -110,4 +110,7 @@ async def _current_structural_graph_policy(
             identities.add(identity)
         return replace(policy, validated_claim_identities=frozenset(identities))
     finally:
-        budget.close()
+        try:
+            await claims.aclose()
+        finally:
+            budget.close()

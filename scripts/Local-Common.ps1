@@ -27,21 +27,30 @@ function Save-LocalRecords([object[]]$Records) {
 }
 
 function Get-OwnedProcess($Record) {
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$Record.pid)"
-    if ($null -eq $process) { return $null }
-    $created = $process.CreationDate.ToUniversalTime().Ticks
-    # PowerShell 7 can deserialize ISO JSON dates as DateTime; compare instants,
-    # not culture-dependent string conversions after a manager restart.
-    if ($created -ne ([DateTimeOffset]$Record.created).UtcDateTime.Ticks) {
-        throw "Refusing process $($Record.pid): creation time differs."
-    }
-    if ($process.CommandLine -ne $Record.command -or $process.ExecutablePath -ne $Record.executable) {
-        throw "Refusing process $($Record.pid): command or executable differs."
-    }
-    if (-not (Test-LocalCheckoutCommand $process.CommandLine)) {
-        throw "Refusing process $($Record.pid): checkout ownership differs."
-    }
-    return $process
+    $revalidation = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$Record.pid)"
+        if ($null -eq $process) { return $null }
+        $hasCreation = $null -ne $process.CreationDate
+        $hasCommand = -not [string]::IsNullOrWhiteSpace($process.CommandLine)
+        $hasExecutable = -not [string]::IsNullOrWhiteSpace($process.ExecutablePath)
+        # PowerShell can deserialize ISO JSON dates as DateTime. Compare instants.
+        if ($hasCreation -and
+            $process.CreationDate.ToUniversalTime().Ticks -ne ([DateTimeOffset]$Record.created).UtcDateTime.Ticks) {
+            throw "Refusing process $($Record.pid): creation time differs."
+        }
+        if (($hasCommand -and $process.CommandLine -ne $Record.command) -or
+            ($hasExecutable -and $process.ExecutablePath -ne $Record.executable)) {
+            throw "Refusing process $($Record.pid): command or executable differs."
+        }
+        if ($hasCommand -and -not (Test-LocalCheckoutCommand $process.CommandLine)) {
+            throw "Refusing process $($Record.pid): checkout ownership differs."
+        }
+        if ($hasCreation -and $hasCommand -and $hasExecutable) { return $process }
+        # Only an incomplete observation is retryable. Never accept a partial identity.
+        Start-Sleep -Milliseconds 50
+    } while ($revalidation.Elapsed.TotalSeconds -lt 5)
+    throw "Refusing process $($Record.pid): CIM identity stayed incomplete for 5 seconds."
 }
 
 function Test-LocalCheckoutCommand([string]$Command) {
@@ -69,7 +78,14 @@ function Stop-OwnedProcess($Record) {
         $live = Get-CimInstance Win32_Process -Filter "ProcessId = $($item.ProcessId)"
         if ($null -ne $live -and $live.CreationDate -eq $item.CreationDate -and
             $live.CommandLine -eq $item.CommandLine) {
-            Stop-Process -Id $live.ProcessId -Force -ErrorAction Stop
+            $stopped = Stop-Process -Id $live.ProcessId -Force -PassThru -ErrorAction Stop
+            if ($null -ne $stopped) {
+                try {
+                    if (-not $stopped.WaitForExit(5000)) {
+                        throw "Owned process $($live.ProcessId) did not exit after stop."
+                    }
+                } finally { $stopped.Dispose() }
+            }
         }
     }
 }
