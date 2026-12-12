@@ -9,6 +9,9 @@ from typing import Any
 
 
 def _windows_peak_resident_bytes() -> int:
+    if sys.platform != "win32":
+        raise OSError("Windows process memory counters are unavailable")
+
     class ProcessMemoryCounters(ctypes.Structure):
         _fields_ = [
             ("cb", ctypes.c_ulong),

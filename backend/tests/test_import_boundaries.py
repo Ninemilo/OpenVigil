@@ -13,8 +13,9 @@ PACKAGE_ROOT = SOURCE_ROOT / "windops_backend"
 PYPROJECT_PATH = Path(__file__).parents[1] / "pyproject.toml"
 PUBLIC_LIBRARY_ROOTS = frozenset({"windops_backend.benchmarks.care.online"})
 MODULE_CLI_ROOTS = {
+    "windops_backend.operations.alarm_pilot": ("snapshot", "compare"),
     "windops_backend.operations.reasoning_eval": ("--cases", "--report"),
-    "windops_backend.operations.workflow_eval": ("run", "score"),
+    "windops_backend.operations.workflow_eval": ("run", "score", "compare", "review-packet"),
 }
 PROCESS_MODULE_REFERENCES = {
     "windops_backend.operations.load_services": "scripts/run_performance_e2e.py",

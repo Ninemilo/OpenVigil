@@ -4,6 +4,7 @@ import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -79,6 +80,28 @@ async def approved_graph_claim(app, client, *, knowledge=False):
     visible = await graph(client, claim["id"])
     assert visible.status_code == 200, visible.text
     return claim, snapshot
+
+
+async def test_graph_workspace_reuses_authorized_source_proof(app, client, monkeypatch):
+    claim, _ = await approved_graph_claim(app, client)
+    verify = AsyncMock(wraps=structural_access.verify_card_sources)
+    monkeypatch.setattr(structural_access, "verify_card_sources", verify)
+    path = f"/api/v1/knowledge-graph/entities/{claim['id']}/subgraph"
+    response = await client.get(path, params={"depth": 4, "includeSummary": "true"})
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["summary"]["nodeTypeCounts"]["EngineeringClaim"] == 1
+    assert any(node["entityId"] == claim["id"] for node in data["graph"]["nodes"])
+    verify.assert_awaited_once()
+
+    denied = await client.get(
+        path,
+        params={"depth": 4, "includeSummary": "true"},
+        headers=scoped_headers(**{"X-WindOps-Test-Turbine-Ids": "WT-HIDDEN"}),
+    )
+    assert denied.status_code == 404
+    assert set(denied.json()) == {"error"}
+    verify.assert_awaited_once()
 
 
 async def test_summary_projection_keeps_real_identities_and_statement_boundary(app, client):

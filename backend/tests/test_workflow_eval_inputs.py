@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from tests.test_workflow_eval_matrix import _case_with_two_readable_documents
 
 from windops_backend.access_control import attach_access_policy
 from windops_backend.models import (
@@ -104,6 +105,22 @@ async def test_actual_sqlite_import_creates_only_sources_and_queued_mission(
         documents = list(await session.scalars(select(KnowledgeDocument)))
         assert all(row.embedding is None and not row.vectorized for row in documents)
         assert all(row.ingestion_status == "pending" for row in documents)
+
+
+async def test_qualified_import_omits_readable_but_unapproved_document(
+    sessions: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    case = _case_with_two_readable_documents()
+    allowed, private = case.facts.knowledge_documents
+    async with sessions() as session, session.begin():
+        imported = await import_case(
+            session, case, tmp_path, send_document_ids=frozenset({allowed.id})
+        )
+    async with sessions() as session:
+        assert set(await session.scalars(select(KnowledgeDocument.id))) == {allowed.id}
+        assert await session.get(KnowledgeDocument, private.id) is None
+        assert imported.input_sha256 == canonical_sha256(case)
+        assert imported.caller_scope == case.facts.caller_scope.to_policy()
 
 
 async def test_import_preserves_callers_transaction_rollback(

@@ -97,7 +97,11 @@ def _verify_artifacts(case: WorkflowCaseInput, artifact_root: Path) -> None:
 
 
 async def import_case(
-    session: AsyncSession, case: WorkflowCaseInput, artifact_root: Path
+    session: AsyncSession,
+    case: WorkflowCaseInput,
+    artifact_root: Path,
+    *,
+    send_document_ids: frozenset[str] | None = None,
 ) -> ImportedCase:
     """Validate and import one case without committing or starting execution.
 
@@ -220,6 +224,8 @@ async def import_case(
             )
         )
         for document in facts.knowledge_documents:
+            if send_document_ids is not None and document.id not in send_document_ids:
+                continue
             session.add(
                 KnowledgeDocument(
                     **document.model_dump(exclude={"body_sha256"}),

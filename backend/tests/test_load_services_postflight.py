@@ -11,7 +11,7 @@ import asyncio
 import copy
 import json
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -49,6 +49,7 @@ class ObjectWire:
     encoding: str | None = None
     hang: bool = False
     disconnected: int = 0
+    request_received: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @pytest_asyncio.fixture
@@ -61,6 +62,7 @@ async def object_wire():
         try:
             request = await reader.readuntil(b"\r\n\r\n")
             wire.requests.append(request.split(b"\r\n")[0].decode())
+            wire.request_received.set()
             if wire.hang:
                 await reader.read()
                 return
@@ -486,9 +488,10 @@ async def test_pending_or_sql_scope_mismatch_does_not_read_external_sources(
     assert await runtime.parse(event_id)
     assert await runtime.index(spec)
     wrong = spec.model_copy(update={"tenant_id": "foreign-private-tenant"})
-    failed = await collect(runtime, settings, [wrong], start)
+    # Allow the SQLite read to finish under coverage and concurrent test load.
+    failed = await collect(runtime, settings, [wrong], start, deadline=15)
     assert failed["errors"] == ["postflight_sql_source_invalid"]
-    assert not object_wire.requests
+    assert not failed["passed"] and not object_wire.requests and not wire.calls
 
 
 async def test_source_path_scope_and_signing_never_discovers_region(
@@ -526,11 +529,65 @@ async def test_real_http_deadline_closes_socket_and_graph(runtime, object_wire, 
     start = await seed_audit(runtime, settings)
     wire = await graph_wire(runtime, monkeypatch)
     object_wire.hang = True
-    report = await collect(runtime, settings, [spec], start, deadline=0.2)
+    total_budget = 10.0
+    total_timeout: asyncio.Timeout | None = None
+
+    class PostflightTimeoutProbe:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        def timeout(self, seconds):
+            nonlocal total_timeout
+            timer = asyncio.timeout(seconds)
+            if seconds == total_budget:
+                total_timeout = timer
+            return timer
+
+    monkeypatch.setattr(module, "asyncio", PostflightTimeoutProbe())
+    task = asyncio.create_task(collect(runtime, settings, [spec], start, deadline=total_budget))
+    try:
+        async with asyncio.timeout(total_budget):
+            await object_wire.request_received.wait()
+        assert total_timeout is not None and not task.done()
+        # Expire the real collector timeout while the server holds the socket open.
+        total_timeout.reschedule(asyncio.get_running_loop().time())
+        async with asyncio.timeout(6):
+            report = await task
+            await asyncio.gather(*object_wire.tasks)
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
     assert not report["passed"] and report["cleanup_passed"] and wire.closed
-    async with asyncio.timeout(1):
-        await asyncio.gather(*object_wire.tasks)
+    assert report["errors"] == ["postflight_deadline_exceeded"]
+    assert report["audit"]["verified"] and not wire.calls
     assert object_wire.disconnected == len(object_wire.requests) == 1
+
+
+async def test_short_postflight_deadline_closes_clients_before_network(
+    runtime, object_wire, monkeypatch
+):
+    spec, _ = await indexed_document(runtime)
+    settings = settings_for(object_wire)
+    start = await seed_audit(runtime, settings)
+    wire = await graph_wire(runtime, monkeypatch)
+    audit_entered, audit_cancelled = asyncio.Event(), asyncio.Event()
+
+    async def audit_before_network(*_args, **_kwargs):
+        audit_entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            audit_cancelled.set()
+
+    monkeypatch.setattr(module, "_audit", audit_before_network)
+    async with asyncio.timeout(6):
+        report = await collect(runtime, settings, [spec], start, deadline=0.2)
+    assert audit_entered.is_set() and audit_cancelled.is_set()
+    assert report["errors"] == ["postflight_deadline_exceeded"]
+    assert not report["passed"] and report["cleanup_passed"] and wire.closed
+    assert not report["audit"]["verified"] and not wire.calls
+    assert not object_wire.requests and object_wire.disconnected == 0
 
 
 async def test_cleanup_error_is_failure_not_green(runtime, object_wire, monkeypatch):

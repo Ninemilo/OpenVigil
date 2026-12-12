@@ -22,6 +22,10 @@ class IdempotencyConflictError(DomainError):
     status_code = 409
 
 
+class WorkOrderTaskSchemaChangedError(ConflictError):
+    code = "WORK_ORDER_TASK_SCHEMA_CHANGED"
+
+
 class ApprovalGateError(DomainError):
     code = "APPROVAL_REQUIRED"
     status_code = 403

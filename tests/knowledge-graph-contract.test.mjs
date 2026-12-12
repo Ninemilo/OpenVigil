@@ -54,7 +54,7 @@ test("worker route proxies knowledge graph reads with the standard response shap
     new URL("../app/api/knowledge-graph/route.ts", import.meta.url),
     "utf8",
   );
-  assert.match(route, /\/knowledge-graph\/summary/);
+  assert.match(route, /subgraph\?depth=\$\{depth\}&includeSummary=true/);
   assert.match(route, /\/knowledge-graph\/entities\//);
   assert.match(route, /\/knowledge-graph\/search\?query=/);
   assert.match(route, /mode === "search"/);

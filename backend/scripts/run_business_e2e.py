@@ -143,19 +143,30 @@ def compose_definition(password: str) -> dict[str, Any]:
     return source
 
 
-async def database_evidence(config: dict[str, Any]) -> dict[str, Any]:
+async def database_evidence(config: dict[str, Any], source_file: Path) -> dict[str, Any]:
     from sqlalchemy import func, select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from windops_backend.models import (
+        Alarm,
+        AlarmGroup,
+        AlarmGroupMember,
         Approval,
+        CommandReceipt,
+        DomainEvent,
         KnowledgeCase,
         Mission,
         ReadAccessAudit,
         WorkOrder,
         WorkOrderTask,
     )
+    from windops_backend.operations.alarm_pilot import Cohort, Shift, read_archive
     from windops_backend.storage import FieldTaskEvidence
+
+    if __package__:
+        from .wt023_joint_eval import freeze_wt023_eval_input
+    else:
+        from wt023_joint_eval import freeze_wt023_eval_input
 
     engine = create_async_engine(config["database_url"])
     factory = async_sessionmaker(engine)
@@ -201,9 +212,123 @@ async def database_evidence(config: dict[str, Any]) -> dict[str, Any]:
             else:
                 raise RuntimeError("Read-audit worker did not persist field-user reads")
             evidence = list(await session.scalars(select(FieldTaskEvidence)))
+            group = (await session.scalars(select(AlarmGroup))).one()
+            members = list(
+                await session.scalars(
+                    select(AlarmGroupMember).where(AlarmGroupMember.group_id == group.id)
+                )
+            )
+            raw_alarm_count = int(
+                await session.scalar(select(func.count()).select_from(Alarm)) or 0
+            )
+            if (
+                raw_alarm_count != 3
+                or len(members) != 3
+                or group.close_reason != "primary_resolved"
+            ):
+                raise RuntimeError(
+                    "Missing single grouped incident with all raw alarms and closure"
+                )
+            cutoff = datetime.now(UTC)
+            cohort = Cohort(
+                schema_version=1,
+                turbine_id=group.turbine_id,
+                source_event_ids=tuple(sorted(member.source_event_id for member in members)),
+                as_of=cutoff,
+                shifts=(Shift(name="business-e2e", start=group.first_observed_at, end=cutoff),),
+            )
+            archive = await read_archive(config["database_url"], cohort, "grouped")
+            primary_event = next(
+                member.source_event_id
+                for member in members
+                if member.alarm_id == group.primary_alarm_id
+            )
+            if {item.group_primary_event_id for item in archive.receipts.values()} != {
+                primary_event
+            } or sum(item.mission_id is not None for item in archive.receipts.values()) != 1:
+                raise RuntimeError("Read-only pilot archive differs from the grouped incident")
+            completed_events = list(
+                await session.scalars(
+                    select(DomainEvent).where(DomainEvent.event_type == "work_order.task.completed")
+                )
+            )
+            if sorted(row.payload["task_id"] for row in completed_events) != sorted(
+                row.task_id for row in evidence
+            ):
+                raise RuntimeError("Field completion events do not match the verified evidence")
+            receipts = list(
+                await session.scalars(
+                    select(CommandReceipt).where(
+                        CommandReceipt.command_type == "work-order.task.complete.v1"
+                    )
+                )
+            )
+            applied = [
+                row for row in receipts if row.response_body.get("already_completed") is False
+            ]
+            conflicts = [
+                row for row in receipts if row.response_body.get("already_completed") is True
+            ]
+            if (
+                len(applied) != len(evidence)
+                or len(conflicts) != 1
+                or "evidence" in conflicts[0].response_body
+            ):
+                raise RuntimeError(
+                    "Field evidence command receipts do not show one effect per task"
+                )
+            applied_by_task = {row.response_body["task_id"]: row for row in applied}
+            conflicting_task = conflicts[0].response_body["task_id"]
+            winning_receipt = applied_by_task.get(conflicting_task)
+            if winning_receipt is None:
+                raise RuntimeError("The competing device targeted a task without a winning receipt")
+            for item in evidence:
+                receipt = applied_by_task.get(item.task_id)
+                if receipt is None:
+                    raise RuntimeError("A field task has no authoritative completion receipt")
+                body = receipt.response_body
+                if (
+                    receipt.target != f"{body['work_order_id']}:{item.task_id}"
+                    or receipt.subject != item.verified_by
+                    or body["schema_version"] != item.measurement["schema_version"]
+                    or body["evidence"]["artifact_uri"] != item.artifact_uri
+                    or body["evidence"]["artifact_sha256"] != item.artifact_sha256
+                ):
+                    raise RuntimeError("A field completion receipt is detached from its evidence")
+            recovered = sum(row.replay_count > 0 for row in applied)
+            if recovered < 3:
+                raise RuntimeError(
+                    "Missing same-key recovery for reopen, reconnect or final submission"
+                )
+            joint_source = await freeze_wt023_eval_input(
+                session,
+                group,
+                source_file=source_file,
+                input_file=source_file.with_name("wt023-projected-input.json"),
+            )
             return {
                 "counts": counts,
+                "alarm_grouping": {
+                    "groups": 1,
+                    "raw_alarms": raw_alarm_count,
+                    "members": len(members),
+                    "closure_reason": group.close_reason,
+                    "read_only_pilot_snapshot_sha256": hashlib.sha256(
+                        archive.model_dump_json().encode("utf-8")
+                    ).hexdigest(),
+                },
+                "weak_network": {
+                    "effective_receipts": len(applied),
+                    "already_completed_receipts": len(conflicts),
+                    "replayed_effective_receipts": recovered,
+                    "completion_events": len(completed_events),
+                    "competing_task": conflicting_task,
+                    "winning_artifact_sha256": winning_receipt.response_body["evidence"][
+                        "artifact_sha256"
+                    ],
+                },
                 "field_read_audits": audit_count,
+                "wt023_joint_source": joint_source,
                 "artifacts": [
                     {"uri": row.artifact_uri, "sha256": row.artifact_sha256} for row in evidence
                 ],
@@ -213,6 +338,25 @@ async def database_evidence(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> None:
+    if __package__:
+        from .business_candidate import candidate_fingerprint, tree_sha256
+        from .business_pilot_evidence import (
+            FIELD_COMPETITION_RECEIPT,
+            WT023_EVAL_DIRECTORY,
+            WT023_SOURCE_FILE,
+            verify_field_competition_receipt,
+            verify_wt023_joint_evidence,
+        )
+    else:
+        from business_candidate import candidate_fingerprint, tree_sha256
+        from business_pilot_evidence import (
+            FIELD_COMPETITION_RECEIPT,
+            WT023_EVAL_DIRECTORY,
+            WT023_SOURCE_FILE,
+            verify_field_competition_receipt,
+            verify_wt023_joint_evidence,
+        )
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--scenario",
@@ -222,6 +366,7 @@ def main() -> None:
     parser.add_argument("--document-python", type=Path)
     parser.add_argument("--document-models", type=Path)
     parser.add_argument("--document-fixture", type=Path)
+    parser.add_argument("--candidate-sha256")
     arguments = parser.parse_args()
     scenario = arguments.scenario
     structural = scenario in {"structural", "structural-modal", "structural-scope"}
@@ -233,6 +378,14 @@ def main() -> None:
                 parser.error("Document acceptance inputs must exist in this checkout's .artifacts")
             if not path.exists():
                 parser.error("A required document acceptance input is missing")
+    candidate = {
+        "backend_source_sha256": tree_sha256(BACKEND / "src", "*.py"),
+        "build_artifacts_sha256": tree_sha256(ROOT / "dist"),
+    }
+    if arguments.candidate_sha256 is not None and (
+        candidate_fingerprint(candidate) != arguments.candidate_sha256
+    ):
+        parser.error("This checkout or build differs from the published business candidate")
     run_id = f"{datetime.now(UTC):%Y%m%d%H%M%S}-{secrets.token_hex(3)}"
     project = f"openvigil-business-e2e-{run_id}"
     folder = ROOT / ".artifacts/business-e2e" / run_id
@@ -245,6 +398,7 @@ def main() -> None:
         "scenario": scenario,
         "ci_run_id": os.environ.get("GITHUB_RUN_ID"),
         "ci_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+        **candidate,
         "boundary": (
             "Real Worker/FastAPI/PostgreSQL/Redis/MinIO/Neo4j and asynchronous workers; "
             "synthetic observations, deterministic diagnosis and embeddings, "
@@ -263,11 +417,26 @@ def main() -> None:
         path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         for path in (
             "backend/scripts/run_business_e2e.py",
+            "backend/scripts/business_candidate.py",
+            "backend/scripts/business_pilot_evidence.py",
             "backend/scripts/business_e2e_runtime.py",
             "backend/src/windops_backend/services/workflow.py",
             "backend/src/windops_backend/agents/tools.py",
             "backend/src/windops_backend/api/knowledge.py",
             "backend/src/windops_backend/services/knowledge_access.py",
+            "backend/src/windops_backend/api/work_orders.py",
+            "backend/src/windops_backend/services/workorders.py",
+            "backend/src/windops_backend/services/alarm_grouping.py",
+            "backend/src/windops_backend/services/alarm_group_queries.py",
+            "backend/alembic/versions/0034_alarm_grouping.py",
+            "backend/alembic/versions/0035_alarm_unassigned_rule.py",
+            "components/pages/alarm-groups-panel.tsx",
+            "components/pages/alarm-groups-panel.module.css",
+            "components/pages/field-task-evidence.tsx",
+            "components/pages/field-task-evidence.module.css",
+            "components/data-display/data-table.tsx",
+            "lib/field-evidence-command.ts",
+            "lib/field-evidence-store.ts",
             "worker/index.ts",
             "lib/artifact-upload-policy.ts",
             "lib/worker-env.ts",
@@ -286,11 +455,13 @@ def main() -> None:
             "tests/e2e/structural-scope-cross-layer.spec.ts",
         )
     }
-    if structural or document:
-        report["backend_source_sha256"] = {
-            path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in (BACKEND / "src").rglob("*.py")
-        }
+    if scenario == "maintenance":
+        for name in (
+            "backend/scripts/wt023_joint_source.py",
+            "backend/scripts/wt023_joint_eval.py",
+            "backend/tests/fixtures/workflow-eval/wt023-telemetry.json",
+        ):
+            report["source_sha256"][name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     if document:
         for name in (
             "backend/scripts/document_e2e_evidence.py",
@@ -518,6 +689,17 @@ def main() -> None:
             "trusted_hosts": ["127.0.0.1", "localhost"],
         }
         config_path = folder / "settings.json"
+        if scenario == "maintenance":
+            config["alarm_grouping_rules"] = {
+                "WT-023": {
+                    "wind_farm_id": "WF-EAST-01",
+                    "mode": "grouped",
+                    "version": "business-e2e-main-bearing-v1",
+                    "unit": "mm/s",
+                    "adjacent_gap_seconds": 300,
+                    "maximum_span_seconds": 600,
+                },
+            }
         if document:
             models = arguments.document_models.resolve()
             config.update(
@@ -579,6 +761,9 @@ def main() -> None:
                 "WINDOPS_FAIL_ON_SKIPPED": "1",
             }
         )
+        competition_path = folder / FIELD_COMPETITION_RECEIPT
+        if scenario == "maintenance":
+            env["WINDOPS_E2E_FIELD_COMPETITION_RECEIPT"] = str(competition_path)
         run([sys.executable, "-m", "alembic", "upgrade", "head"], "migrations.log", cwd=BACKEND)
         if structural:
             asyncio.run(seed_structural_equipment(config))
@@ -664,6 +849,15 @@ def main() -> None:
         node = shutil.which("node")
         if not node:
             raise RuntimeError("Node is required")
+        source_file = folder / WT023_SOURCE_FILE
+        if scenario == "maintenance":
+            if __package__:
+                from .wt023_joint_source import materialize_joint_source
+            else:
+                from wt023_joint_source import materialize_joint_source
+
+            materialize_joint_source(source_file, anchor=datetime.now(UTC))
+            env["WINDOPS_E2E_WT023_SOURCE"] = str(source_file)
         browser = start(
             [
                 node,
@@ -721,7 +915,40 @@ def main() -> None:
             else:
                 report["database"] = asyncio.run(structural_database_evidence(config, folder))
         else:
-            report["database"] = asyncio.run(database_evidence(config))
+            if __package__:
+                from .wt023_joint_eval import verify_wt023_software_run
+            else:
+                from wt023_joint_eval import verify_wt023_software_run
+
+            report["database"] = asyncio.run(database_evidence(config, source_file))
+            field = report["database"]["weak_network"]
+            report["field_competition"] = verify_field_competition_receipt(
+                competition_path,
+                task_id=field["competing_task"],
+                winning_sha256=field["winning_artifact_sha256"],
+            )
+            run(
+                [
+                    sys.executable,
+                    "-m",
+                    "windops_backend.operations.workflow_eval",
+                    "run",
+                    "--mode",
+                    "software",
+                    "--inputs",
+                    str(folder / "wt023-projected-input.json"),
+                    "--artifact-root",
+                    str(folder),
+                    "--output",
+                    str(folder / WT023_EVAL_DIRECTORY),
+                ],
+                "wt023-eval.log",
+                cwd=BACKEND,
+            )
+            verify_wt023_software_run(folder)
+            report["wt023_joint_eval"] = verify_wt023_joint_evidence(
+                folder, report["database"]["wt023_joint_source"]
+            )
         for artifact in report["database"]["artifacts"]:
             uri = urlparse(artifact["uri"])
             response = client.get_object(uri.netloc, uri.path.lstrip("/"))
@@ -733,12 +960,13 @@ def main() -> None:
             if actual != artifact["sha256"]:
                 raise RuntimeError("Persisted field evidence differs from the stored MinIO object")
         report["verified_minio_objects"] = len(report["database"]["artifacts"])
-        for name, digest in {
-            **report["source_sha256"],
-            **report.get("backend_source_sha256", {}),
-        }.items():
+        for name, digest in report["source_sha256"].items():
             if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest:
                 raise RuntimeError("Acceptance source changed while services were running")
+        if tree_sha256(BACKEND / "src", "*.py") != report["backend_source_sha256"]:
+            raise RuntimeError("Backend source changed while services were running")
+        if tree_sha256(ROOT / "dist") != report["build_artifacts_sha256"]:
+            raise RuntimeError("Build artifacts changed while services were running")
         report["passed"] = True
         print("Real business browser tests passed", flush=True)
     except Exception as exc:

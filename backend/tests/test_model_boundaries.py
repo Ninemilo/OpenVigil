@@ -59,6 +59,7 @@ def test_model_facade_reexports_the_exact_owned_declarations() -> None:
         "PrestressObservation",
         "HealthBaseline",
     }
+    from windops_backend.model_alarm_grouping import AlarmGroup, AlarmGroupMember
     from windops_backend.model_engineering_claim import EngineeringClaim, EngineeringClaimReview
     from windops_backend.model_knowledge_passage import KnowledgePassage
     from windops_backend.model_knowledge_review import (
@@ -75,6 +76,8 @@ def test_model_facade_reexports_the_exact_owned_declarations() -> None:
     assert exported_classes == {
         **owned,
         **structural_classes,
+        "AlarmGroup": AlarmGroup,
+        "AlarmGroupMember": AlarmGroupMember,
         "KnowledgePassage": KnowledgePassage,
         "KnowledgeNumericReview": KnowledgeNumericReview,
         "KnowledgeNumericReviewEvent": KnowledgeNumericReviewEvent,
@@ -86,7 +89,7 @@ def test_model_facade_reexports_the_exact_owned_declarations() -> None:
         "StructuralRetestHandoff": StructuralRetestHandoff,
     }
     owned_tables = {model.__table__.key for model in exported_classes.values()}
-    assert len(owned_tables) == 74
+    assert len(owned_tables) == 76
     assert len({model.__table__.key for model in owned.values()}) == 57
     assert owned_tables <= set(models.Base.metadata.tables)
     assert hashlib.sha256("".join(token_stream).encode()).hexdigest() == MODEL_TOKEN_SHA256

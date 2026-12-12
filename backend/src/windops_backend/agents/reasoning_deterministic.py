@@ -1,5 +1,9 @@
 """Deterministic reasoning policy for offline software and demonstration runs."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -12,7 +16,22 @@ from windops_backend.agents.reasoning_contracts import (
     _review_target,
 )
 from windops_backend.agents.reasoning_evaluation import evaluate_public_output
+from windops_backend.schema_structural import aware
 from windops_backend.schemas import MaintenanceAlternative, PublicDiagnosis, ReviewResult
+
+_WEATHER_AS_OF: ContextVar[datetime | None] = ContextVar(
+    "deterministic_weather_as_of", default=None
+)
+
+
+@contextmanager
+def deterministic_weather_as_of(as_of: datetime) -> Iterator[None]:
+    """Use the frozen case timestamp during an offline replay."""
+    token = _WEATHER_AS_OF.set(as_of)
+    try:
+        yield
+    finally:
+        _WEATHER_AS_OF.reset(token)
 
 
 class DeterministicReasoningProvider:
@@ -86,6 +105,16 @@ class DeterministicReasoningProvider:
             asset_label = "WT-023" if turbine_id == "the turbine" else turbine_id
             plans = public_context.get("available_execution_plans", [])
             bound_plan = plans[0] if plans else None
+            as_of = _WEATHER_AS_OF.get() or datetime.now(UTC)
+            weather_window_id = next(
+                (
+                    str(window["window_id"])
+                    for window in public_context.get("weather", [])
+                    if window["suitable"]
+                    and aware(datetime.fromisoformat(window["ends_at"])) > as_of
+                ),
+                None,
+            )
             value = AlternativeBundle(
                 alternatives=[
                     MaintenanceAlternative(
@@ -97,7 +126,7 @@ class DeterministicReasoningProvider:
                         estimated_cost_cny=420000,
                         estimated_energy_loss_mwh=24,
                         deterioration_risk_percent=None,
-                        weather_window_id="WEATHER-WINDOW-WT023",
+                        weather_window_id=weather_window_id,
                         required_resources=["crew", "vessel", "spare_part"],
                         rationale="Minimizes deterioration risk but has the highest outage cost.",
                     ),
@@ -122,7 +151,7 @@ class DeterministicReasoningProvider:
                         estimated_cost_cny=260000,
                         estimated_energy_loss_mwh=14,
                         deterioration_risk_percent=None,
-                        weather_window_id="WEATHER-WINDOW-WT023",
+                        weather_window_id=weather_window_id,
                         required_resources=["crew", "vessel", "spare_part"],
                         rationale="Balances controlled derating, safe access, and repair cost.",
                         recommended=True,

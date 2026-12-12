@@ -112,6 +112,9 @@ test("command intent, scoped pages, honest controls and accessible drawers are s
       source("components/pages/work-order-page.tsx"),
       source("components/pages/work-order-drawer.tsx"),
       source("components/pages/work-order-support.tsx"),
+      source("components/pages/field-task-evidence.tsx"),
+      source("lib/field-evidence-command.ts"),
+      source("lib/field-evidence-store.ts"),
     ]).then((parts) => parts.join("\n")),
     source("components/pages/scada-page.tsx"),
     source("components/pages/decision-center-page.tsx"),
@@ -145,9 +148,12 @@ test("command intent, scoped pages, honest controls and accessible drawers are s
   assert.match(shell, /intent=diagnosis/);
   assert.match(workOrdersPage, /parameters\.get\("intent"\) === "create"/);
   assert.match(workOrdersPage, /crypto\.subtle\.digest\("SHA-256"/);
+  assert.match(workOrdersPage, /await sha256Hex\(original\)/);
+  assert.match(workOrdersPage, /await sha256Hex\(bytes\)/);
   assert.match(workOrdersPage, /\/artifacts\/presign/);
   assert.match(workOrdersPage, /grant\.required_headers/);
   assert.match(workOrdersPage, /MAX_FIELD_ARTIFACT_BYTES/);
+  assert.match(workOrdersPage, /fieldCompletionReceipt\(response, \{ \.\.\.claim, command \}\)/);
   assert.match(workOrdersPage, /onProductionTaskCompleted/);
   assert.match(workOrdersPage, /不会假创建工单/);
   assert.match(missionsPage, /\.get\("turbineId"\)/);

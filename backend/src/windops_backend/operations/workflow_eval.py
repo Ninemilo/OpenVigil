@@ -10,7 +10,7 @@ import json
 import os
 import subprocess  # nosec B404
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from windops_backend.access_control import attach_access_policy
+from windops_backend.agents.reasoning_deterministic import deterministic_weather_as_of
 from windops_backend.config import Settings
 from windops_backend.enums import Environment
 from windops_backend.models import AgentExecution, Approval, Mission, WorkOrder
@@ -30,27 +31,41 @@ from windops_backend.operations.workflow_eval_budget import (
     WorkflowEvalBudget,
 )
 from windops_backend.operations.workflow_eval_contracts import (
+    EVALUATION_DIAGNOSIS_MINIMUM_CONFIDENCE,
     WorkflowCaseInput,
+    WorkflowInputBundle,
     canonical_sha256,
+    parse_bundle_json,
+    read_artifact_bytes,
+    read_bundle_bytes,
 )
 from windops_backend.operations.workflow_eval_database import OwnedEvaluationDatabase
+from windops_backend.operations.workflow_eval_holdout import (
+    require_provider_holdout_audit,
+    verify_frozen_provider_holdout_audit,
+)
 from windops_backend.operations.workflow_eval_inputs import import_case, load_input_bundle
 from windops_backend.operations.workflow_eval_observer import PublicCallObserver
+from windops_backend.operations.workflow_eval_run_evidence import (
+    PRE_REVIEW_NODES as PRE_REVIEW_NODES,
+)
+from windops_backend.operations.workflow_eval_run_evidence import (
+    build_execution_receipt,
+    has_successful_public_review,
+    read_run_file,
+)
+from windops_backend.operations.workflow_eval_send_declaration import (
+    SEND_DECLARATION_FILENAME,
+    VerifiedSendDeclaration,
+    load_send_declaration,
+)
+from windops_backend.operations.workflow_eval_settings_evidence import freeze_workflow_settings
 from windops_backend.operations.workflow_eval_transport import isolated_workflow_transport
 from windops_backend.outbox import process_outbox_event
 from windops_backend.services.workflow import advance_mission_to_review
 from windops_backend.storage import OutboxEvent
 
 Mode = Literal["software", "provider"]
-PRE_REVIEW_NODES = [
-    "scada",
-    "vibration",
-    "knowledge",
-    "diagnosis",
-    "alternatives",
-    "reviews",
-    "hitl",
-]
 MAX_CASE_SECONDS = 240  # Remain inside the production outbox's five-minute claim lease.
 AUDIT_SECONDS = 10
 CLEANUP_SECONDS = 30
@@ -72,16 +87,18 @@ class EvaluationWorkflowFailure(RuntimeError):
             self.__dict__["windops_public_context"] = context
 
 
-def read_json(path: Path) -> Any:
-    if path.is_symlink() or path.stat().st_size > 32 * 1024 * 1024:
-        raise ValueError("evaluation JSON must be a bounded regular file")
-    return json.loads(path.read_text(encoding="utf-8"))
+def _read_cost_file(path: Path, *, expected_sha256: str | None = None) -> tuple[bytes, object]:
+    raw = read_artifact_bytes(path, max_bytes=32 * 1024 * 1024)
+    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("frozen pricing or budget file differs from parent preflight")
+    return raw, parse_bundle_json(raw, preserve_decimal=True)
 
 
-def write_new_json(path: Path, value: Any) -> None:
+def write_new_json(path: Path, value: Any) -> str:
     encoded = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     with path.open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(encoded)
+    return encoded
 
 
 def not_executed(case: WorkflowCaseInput, error_code: str) -> dict[str, Any]:
@@ -130,7 +147,7 @@ def evaluation_settings(
         "document_parser_enabled": False,
         "otel_enabled": False,
         "litellm_max_retries": 0,
-        "litellm_minimum_diagnosis_confidence": 0.5,
+        "litellm_minimum_diagnosis_confidence": EVALUATION_DIAGNOSIS_MINIMUM_CONFIDENCE,
         "knowledge_graph_backend": "neo4j",
     }
     if budget is not None:
@@ -204,6 +221,8 @@ async def execute_case(
     admin_url: str | None,
     budget: WorkflowEvalBudget | None,
     observer: PublicCallObserver,
+    settings_template: Settings | None = None,
+    send_document_ids: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     if (mode == "provider" and (admin_url is None or budget is None)) or (
         mode == "software" and admin_url is not None
@@ -216,9 +235,10 @@ async def execute_case(
         raise RuntimeError("provider execution requires the active child transport budget")
     started = perf_counter()
     call_offset = len(observer.calls)
+    input_sha256 = canonical_sha256(case)
     result: dict[str, Any] = {
         "case_id": case.case_id,
-        "input_sha256": canonical_sha256(case),
+        "input_sha256": input_sha256,
         "source_snapshot_sha256": case.source.source_snapshot_sha256,
         "as_of": case.as_of.isoformat(),
         "started_at": datetime.now(UTC).isoformat(),
@@ -241,12 +261,18 @@ async def execute_case(
         async with asyncio.timeout(preparation_seconds):
             engine = await database.open()
         write_new_json(folder / "database-opened.json", database.evidence())
-        settings = evaluation_settings(database.url, mode, budget)
+        settings = (
+            settings_template.model_copy(update={"database_url": database.url})
+            if settings_template is not None
+            else evaluation_settings(database.url, mode, budget)
+        )
         factory = async_sessionmaker(engine, expire_on_commit=False)
         seconds = min(MAX_CASE_SECONDS, budget.remaining_seconds()) if budget else MAX_CASE_SECONDS
         async with asyncio.timeout(seconds):
             async with factory() as session, session.begin():
-                imported = await import_case(session, case, artifact_root)
+                imported = await import_case(
+                    session, case, artifact_root, send_document_ids=send_document_ids
+                )
             result["mission_id"] = imported.mission_id
             policy = imported.caller_scope
 
@@ -262,25 +288,25 @@ async def execute_case(
                     # boundary while retaining the graph's paid usage/failure audit.
                     raise EvaluationWorkflowFailure(exc) from None
 
-            succeeded = await process_outbox_event(
-                factory, settings, imported.analysis_event_id, scoped_handler
+            budget_scope = budget.for_case(case.case_id, input_sha256) if budget else nullcontext()
+            weather_scope = (
+                deterministic_weather_as_of(case.as_of) if mode == "software" else nullcontext()
             )
+            with (
+                observer.for_case(case, send_document_ids=send_document_ids),
+                budget_scope,
+                weather_scope,
+            ):
+                succeeded = await process_outbox_event(
+                    factory, settings, imported.analysis_event_id, scoped_handler
+                )
             if not succeeded:
                 raise RuntimeError("production workflow claim did not complete")
         async with asyncio.timeout(AUDIT_SECONDS):
             result.update(
                 await _database_result(factory, imported.mission_id, imported.analysis_event_id)
             )
-        if (
-            result["mission_status"] != "under_review"
-            or result["event_status"] != "succeeded"
-            or [row["node"] for row in result["executions"]] != PRE_REVIEW_NODES
-            or any(row["status"] != "succeeded" for row in result["executions"])
-            or result["approval_count"] != 0
-            or result["work_order_count"] != 0
-            or result["public_state"].get("requires_human_approval") is not True
-            or result["public_state"].get("approved") is not False
-        ):
+        if not has_successful_public_review(result):
             raise RuntimeError("production workflow boundary verification failed")
         result["status"] = "succeeded"
     except (Exception, BaseExceptionGroup) as exc:
@@ -317,14 +343,35 @@ async def execute_case(
         result["provider_calls"] = observer.calls[call_offset:]
         result["latency_ms"] = round((perf_counter() - started) * 1000)
         result["completed_at"] = datetime.now(UTC).isoformat()
-        result["budget_after_case"] = budget.snapshot() if budget else None
+        result["budget_after_case"] = budget.snapshot(include_receipts=False) if budget else None
     return result
 
 
-async def run_cases(args: argparse.Namespace) -> dict[str, Any]:
+def _provider_boundary(mode: Mode, holdout_audit_sha256: str | None) -> dict[str, str]:
+    if mode != "provider":
+        return {}
+    return {
+        "provider_evaluation_scope": (
+            "declared_holdout_prechecked" if holdout_audit_sha256 else "exploratory_unqualified"
+        ),
+    }
+
+
+async def run_cases(
+    args: argparse.Namespace,
+    *,
+    inputs: WorkflowInputBundle | None = None,
+    holdout_audit_sha256: str | None = None,
+    send_declaration: VerifiedSendDeclaration | None = None,
+) -> dict[str, Any]:
     if os.environ.get("WINDOPS_WORKFLOW_EVAL_CHILD") != "1":
         raise RuntimeError("workflow transport instrumentation requires a dedicated child process")
-    inputs = load_input_bundle(args.inputs)
+    if inputs is None:
+        inputs = load_input_bundle(args.inputs)
+    if (holdout_audit_sha256 is None) != (send_declaration is None) or (
+        send_declaration is not None and args.mode != "provider"
+    ):
+        raise ValueError("provider holdout execution requires a verified send declaration")
     budget = None
     admin_url = None
     if args.mode == "provider":
@@ -332,21 +379,35 @@ async def run_cases(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError(
                 "provider execution requires explicit consent, prices and finite limits"
             )
+        if args.rate_card_file_sha256 is None or args.budget_file_sha256 is None:
+            raise ValueError("provider worker requires frozen price and budget digests")
+        _, rate_card = _read_cost_file(args.rate_card, expected_sha256=args.rate_card_file_sha256)
+        _, budget_limits = _read_cost_file(args.budget, expected_sha256=args.budget_file_sha256)
         admin_url = os.environ.get("WINDOPS_EVAL_ADMIN_DATABASE_URL")
         if not admin_url:
             raise ValueError("provider execution requires an explicit local admin database URL")
         budget = WorkflowEvalBudget(
-            FrozenRateCard.model_validate(read_json(args.rate_card)),
-            WorkflowBudgetLimits.model_validate(read_json(args.budget)),
+            FrozenRateCard.model_validate(rate_card),
+            WorkflowBudgetLimits.model_validate(budget_limits),
+            require_case_scope=True,
         )
-        # Validate model identities before database creation or any external call.
-        provider_settings = evaluation_settings(admin_url, "provider", budget)
+    # Resolve effective settings once before any case creates its temporary database.
+    settings_template = evaluation_settings(
+        admin_url or "sqlite+aiosqlite:///:memory:", args.mode, budget
+    )
     report: dict[str, Any] = {
         "schema_version": "openvigil.workflow-eval-run.v1",
         "mode": args.mode,
         "input_bundle_sha256": inputs.input_bundle_sha256,
+        **({"holdout_audit_sha256": holdout_audit_sha256} if holdout_audit_sha256 else {}),
+        **({"send_declaration_sha256": send_declaration.sha256} if send_declaration else {}),
         "started_at": datetime.now(UTC).isoformat(),
         "runtime": source_identity(),
+        "settings_evidence": freeze_workflow_settings(
+            settings_template,
+            args.mode,
+            os.getenv("WINDOPS_LITELLM_MINIMUM_DIAGNOSIS_CONFIDENCE"),
+        ),
         "boundary": {
             "expert_acceptance": "UNVERIFIED",
             "field_acceptance": "UNVERIFIED",
@@ -354,8 +415,11 @@ async def run_cases(args: argparse.Namespace) -> dict[str, Any]:
             "execution_approval_validity": "not_assessed",
             "software_mode": "deterministic_reasoning_and_embedding_only",
             "labels_available_to_execution": False,
+            "knowledge_scope": "frozen_case_pretransport_source_checks",
             "time_budget_scope": "preparation_and_work_through_public_audit",
             "cleanup_grace_seconds_per_case": CLEANUP_SECONDS,
+            **_provider_boundary(args.mode, holdout_audit_sha256),
+            **({"send_approval_authenticity": "UNVERIFIED"} if send_declaration else {}),
         },
         "cases": [],
         "budget": None,
@@ -367,13 +431,13 @@ async def run_cases(args: argparse.Namespace) -> dict[str, Any]:
     try:
         if budget is not None:
             transport = transport_stack.enter_context(
-                isolated_workflow_transport(provider_settings)
+                isolated_workflow_transport(settings_template)
             )
             import litellm
 
             original_completion, original_embedding = litellm.acompletion, litellm.aembedding
             litellm.acompletion = observer.wrap(budget.wrap_completion(transport.completion))
-            litellm.aembedding = budget.wrap_embedding(transport.embedding)
+            litellm.aembedding = observer.wrap_embedding(budget.wrap_embedding(transport.embedding))
             report["transport"] = transport.evidence()
             budget_token = _ACTIVE_PROVIDER_BUDGET.set(budget)
         for index, case in enumerate(inputs.cases):
@@ -392,6 +456,12 @@ async def run_cases(args: argparse.Namespace) -> dict[str, Any]:
                     admin_url=admin_url,
                     budget=budget,
                     observer=observer,
+                    settings_template=settings_template,
+                    send_document_ids=(
+                        send_declaration.document_ids_by_case[case.case_id]
+                        if send_declaration is not None
+                        else None
+                    ),
                 )
             report["cases"].append(result)
             write_new_json(args.output / f"case-{index:03d}.json", result)
@@ -424,30 +494,131 @@ def _parser() -> argparse.ArgumentParser:
         run.add_argument("--allow-paid-provider", action="store_true")
         run.add_argument("--rate-card", type=Path)
         run.add_argument("--budget", type=Path)
+        if name == "run":
+            run.add_argument("--development-inputs", type=Path)
+            run.add_argument("--holdout-manifest", type=Path)
+            run.add_argument("--send-declaration", type=Path)
+        else:
+            run.add_argument("--holdout-audit-sha256", help=argparse.SUPPRESS)
+            run.add_argument("--send-declaration-sha256", help=argparse.SUPPRESS)
+            run.add_argument("--rate-card-file-sha256", help=argparse.SUPPRESS)
+            run.add_argument("--budget-file-sha256", help=argparse.SUPPRESS)
     score = commands.add_parser("score")
     score.add_argument("--inputs", type=Path, required=True)
     score.add_argument("--labels", type=Path, required=True)
     score.add_argument("--run", type=Path, required=True)
     score.add_argument("--output", type=Path, required=True)
+    compare = commands.add_parser("compare")
+    compare.add_argument("--inputs", type=Path, required=True)
+    compare.add_argument("--labels", type=Path, required=True)
+    compare.add_argument("--baseline-run", type=Path, required=True)
+    compare.add_argument("--candidate-run", type=Path, required=True)
+    compare.add_argument("--cohort-metadata", type=Path)
+    compare.add_argument("--development-inputs", type=Path)
+    compare.add_argument("--holdout-manifest", type=Path)
+    compare.add_argument("--baseline-expert-review", type=Path)
+    compare.add_argument("--candidate-expert-review", type=Path)
+    compare.add_argument("--output", type=Path, required=True)
+    review_packet = commands.add_parser("review-packet")
+    review_packet.add_argument("--inputs", type=Path, required=True)
+    review_packet.add_argument("--labels", type=Path, required=True)
+    review_packet.add_argument("--run", type=Path, required=True)
+    review_packet.add_argument("--output", type=Path, required=True)
+    holdout = commands.add_parser("verify-holdout")
+    holdout.add_argument("--development-inputs", type=Path, required=True)
+    holdout.add_argument("--holdout-inputs", type=Path, required=True)
+    holdout.add_argument("--holdout-manifest", type=Path)
+    holdout.add_argument("--output", type=Path, required=True)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    worker_inputs = None
+    holdout_audit_sha256 = None
+    send_declaration = None
     try:
         if args.command == "score":
             # Import and read labels only in the separate, post-execution command.
             from windops_backend.operations.workflow_eval_contracts import load_label_bundle
-            from windops_backend.operations.workflow_eval_scoring import score_run
+            from windops_backend.operations.workflow_eval_scoring import (
+                read_report_send_declaration,
+                score_run,
+            )
 
             inputs = load_input_bundle(args.inputs)
             labels = load_label_bundle(args.labels, inputs)
-            scored = score_run(inputs, labels, read_json(args.run))
+            report, _ = read_run_file(args.run)
+            declaration = read_report_send_declaration(inputs, report, args.run)
+            scored = score_run(inputs, labels, report, send_declaration=declaration)
             write_new_json(args.output, scored)
             print(f"Workflow evaluation score saved: {args.output}")
             return 0 if scored.get("passed") is True else 1
+        if args.command == "compare":
+            from windops_backend.operations.workflow_eval_compare import compare_workflow_files
+
+            comparison = compare_workflow_files(
+                args.inputs,
+                args.labels,
+                args.baseline_run,
+                args.candidate_run,
+                cohort_metadata_path=args.cohort_metadata,
+                baseline_expert_review_path=args.baseline_expert_review,
+                candidate_expert_review_path=args.candidate_expert_review,
+                development_inputs_path=args.development_inputs,
+                holdout_manifest_path=args.holdout_manifest,
+            )
+            write_new_json(args.output, comparison)
+            print(f"Workflow evaluation comparison saved: {args.output}")
+            return 0
+        if args.command == "verify-holdout":
+            from windops_backend.operations.workflow_eval_holdout import (
+                PASS_STATUSES,
+                audit_holdout_files,
+            )
+
+            audit = audit_holdout_files(
+                args.development_inputs, args.holdout_inputs, args.holdout_manifest
+            )
+            write_new_json(args.output, audit)
+            print(f"Workflow evaluation holdout audit saved: {args.output}")
+            return 0 if audit["status"] in PASS_STATUSES else 1
+        if args.command == "review-packet":
+            from windops_backend.operations.workflow_eval_expert_review import prepare_expert_packet
+
+            packet = prepare_expert_packet(args.inputs, args.labels, args.run)
+            write_new_json(args.output, packet)
+            print(f"Workflow evaluation expert packet saved: {args.output}")
+            return 0
         if args.command == "_worker":
-            report = asyncio.run(run_cases(args))
+            worker_inputs = load_input_bundle(args.inputs)
+            if args.holdout_audit_sha256 is not None or args.send_declaration_sha256 is not None:
+                if (
+                    args.mode != "provider"
+                    or args.holdout_audit_sha256 is None
+                    or args.send_declaration_sha256 is None
+                ):
+                    raise ValueError("provider holdout worker requires both frozen declarations")
+                verify_frozen_provider_holdout_audit(
+                    args.output / "holdout-audit.json",
+                    worker_inputs,
+                    args.holdout_audit_sha256,
+                    require_target_sample_check=True,
+                )
+                send_declaration = load_send_declaration(
+                    args.output / SEND_DECLARATION_FILENAME,
+                    worker_inputs,
+                    expected_sha256=args.send_declaration_sha256,
+                )
+                holdout_audit_sha256 = args.holdout_audit_sha256
+            report = asyncio.run(
+                run_cases(
+                    args,
+                    inputs=worker_inputs,
+                    holdout_audit_sha256=holdout_audit_sha256,
+                    send_declaration=send_declaration,
+                )
+            )
             return (
                 0
                 if not report.get("run_error_code")
@@ -462,12 +633,44 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(
                 "provider execution requires explicit consent, prices and finite limits"
             )
+        holdout_audit = None
+        if any(
+            path is not None
+            for path in (args.development_inputs, args.holdout_manifest, args.send_declaration)
+        ):
+            if (
+                args.mode != "provider"
+                or args.development_inputs is None
+                or args.holdout_manifest is None
+                or args.send_declaration is None
+            ):
+                raise ValueError(
+                    "provider holdout runs require development, holdout and send declarations"
+                )
+            holdout_audit = require_provider_holdout_audit(
+                args.development_inputs, source, args.holdout_manifest
+            )
+            send_declaration = load_send_declaration(args.send_declaration, source)
+        cost_files = {
+            name: _read_cost_file(path)
+            for name, path in (("rate_card", args.rate_card), ("budget", args.budget))
+            if path is not None
+        }
+        if args.mode == "provider":
+            FrozenRateCard.model_validate(cost_files["rate_card"][1])
+            limits = WorkflowBudgetLimits.model_validate(cost_files["budget"][1])
+            parent_seconds = limits.max_total_seconds + CLEANUP_SECONDS * len(source.cases) + 150
+        else:
+            parent_seconds = (
+                len(source.cases) * (MAX_CASE_SECONDS + 120 + AUDIT_SECONDS * 2 + CLEANUP_SECONDS)
+                + 60
+            )
+        raw_input = read_bundle_bytes(args.inputs)
+        if hashlib.sha256(raw_input).hexdigest() != source.input_bundle_sha256:
+            raise ValueError("input changed while freezing the evaluation")
         args.output = args.output.resolve()
         args.output.mkdir(parents=True, exist_ok=False)
         frozen_input = args.output / "inputs.json"
-        raw_input = args.inputs.read_bytes()
-        if hashlib.sha256(raw_input).hexdigest() != source.input_bundle_sha256:
-            raise ValueError("input changed while freezing the evaluation")
         with frozen_input.open("xb") as stream:
             stream.write(raw_input)
         command = [
@@ -484,25 +687,30 @@ def main(argv: list[str] | None = None) -> int:
             "--mode",
             args.mode,
         ]
-        for option in ("rate_card", "budget"):
-            value = getattr(args, option)
-            if value is not None:
-                frozen = args.output / (option + ".json")
-                write_new_json(frozen, read_json(value))
-                command.extend(["--" + option.replace("_", "-"), str(frozen)])
+        for option, (raw, _) in cost_files.items():
+            frozen = args.output / f"{option}.json"
+            with frozen.open("xb") as stream:
+                stream.write(raw)
+            flag = "--" + option.replace("_", "-")
+            command.extend([flag, str(frozen)])
+            if args.mode == "provider":
+                command.extend([f"{flag}-file-sha256", hashlib.sha256(raw).hexdigest()])
         if args.allow_paid_provider:
             command.append("--allow-paid-provider")
+        if holdout_audit is not None:
+            audit_path = args.output / "holdout-audit.json"
+            audit_text = write_new_json(audit_path, holdout_audit)
+            holdout_audit_sha256 = hashlib.sha256(audit_text.encode("utf-8")).hexdigest()
+            command.extend(["--holdout-audit-sha256", holdout_audit_sha256])
+        if send_declaration is not None:
+            with (args.output / SEND_DECLARATION_FILENAME).open("xb") as stream:
+                stream.write(send_declaration.raw)
+            command.extend(["--send-declaration-sha256", send_declaration.sha256])
         env = {**os.environ, "WINDOPS_WORKFLOW_EVAL_CHILD": "1"}
         # Provider SDK diagnostics may contain endpoints/headers. Do not persist
         # its raw stdout/stderr; the child writes bounded public evidence instead.
-        if args.mode == "provider":
-            limits = WorkflowBudgetLimits.model_validate(read_json(args.output / "budget.json"))
-            parent_seconds = limits.max_total_seconds + CLEANUP_SECONDS * len(source.cases) + 150
-        else:
-            parent_seconds = (
-                len(source.cases) * (MAX_CASE_SECONDS + 120 + AUDIT_SECONDS * 2 + CLEANUP_SECONDS)
-                + 60
-            )
+        worker_returncode = None
+        parent_error = None
         try:
             # The current interpreter and worker module are fixed. Paths and
             # parsed flags are passed as separate arguments without a shell.
@@ -516,50 +724,89 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=parent_seconds,
             )
         except subprocess.TimeoutExpired:
+            parent_error = "child_deadline_exhausted"
             write_new_json(
                 args.output / "parent-timeout.json",
                 {
                     "status": "failed",
-                    "error_code": "child_deadline_exhausted",
+                    "error_code": parent_error,
                     "cleanup_status": "UNVERIFIED",
                     "qualification": "UNVERIFIED",
                 },
             )
-            return 2
-        exit_code = completed.returncode
-        if not (args.output / "run.json").is_file():
+        except OSError:
+            parent_error = "worker_launch_failed"
+        else:
+            worker_returncode = completed.returncode
+        receipt = build_execution_receipt(
+            source,
+            args.mode,
+            args.output / "run.json",
+            worker_returncode=worker_returncode,
+            parent_error=parent_error,
+            holdout_audit_sha256=holdout_audit_sha256,
+            send_declaration_sha256=send_declaration.sha256 if send_declaration else None,
+        )
+        if receipt["status"] == "worker_report_missing":
             if not (args.output / "failure.json").exists():
                 write_new_json(
                     args.output / "failure.json",
                     {
                         "status": "failed",
                         "error_code": "worker_did_not_write_report",
-                        "exit_code": completed.returncode,
+                        "exit_code": worker_returncode,
                     },
                 )
-            exit_code = exit_code or 2
+        write_new_json(args.output / "execution-receipt.json", receipt)
         print(f"Workflow evaluation evidence saved: {args.output}")
-        return exit_code
+        return int(receipt["parent_exit_code"])
     except Exception as exc:
         if args.command == "_worker" and args.output.is_dir():
-            if not (args.output / "run.json").exists():
+            if worker_inputs is not None and not (args.output / "run.json").exists():
                 # Source-valid setup failures still retain the entire denominator.
-                inputs = load_input_bundle(args.inputs)
                 now = datetime.now(UTC).isoformat()
+                provider_boundary = _provider_boundary(args.mode, holdout_audit_sha256)
+                if (
+                    args.mode == "provider"
+                    and (
+                        args.holdout_audit_sha256 is not None
+                        or args.send_declaration_sha256 is not None
+                    )
+                    and not holdout_audit_sha256
+                ):
+                    provider_boundary["provider_evaluation_scope"] = "holdout_preflight_rejected"
                 write_new_json(
                     args.output / "run.json",
                     {
                         "schema_version": "openvigil.workflow-eval-run.v1",
                         "mode": args.mode,
-                        "input_bundle_sha256": inputs.input_bundle_sha256,
+                        "input_bundle_sha256": worker_inputs.input_bundle_sha256,
+                        **(
+                            {"holdout_audit_sha256": holdout_audit_sha256}
+                            if holdout_audit_sha256
+                            else {}
+                        ),
+                        **(
+                            {"send_declaration_sha256": send_declaration.sha256}
+                            if send_declaration
+                            else {}
+                        ),
                         "started_at": now,
                         "completed_at": now,
-                        "cases": [not_executed(case, type(exc).__name__) for case in inputs.cases],
+                        "cases": [
+                            not_executed(case, type(exc).__name__) for case in worker_inputs.cases
+                        ],
                         "budget": None,
                         "setup_error_code": type(exc).__name__,
                         "boundary": {
                             "expert_acceptance": "UNVERIFIED",
                             "field_acceptance": "UNVERIFIED",
+                            **provider_boundary,
+                            **(
+                                {"send_approval_authenticity": "UNVERIFIED"}
+                                if send_declaration
+                                else {}
+                            ),
                         },
                     },
                 )

@@ -253,24 +253,26 @@ def test_release_workflow_requires_document_supply_chain_and_final_qualification
     assert scan["with"]["exit-code"] == "1"
     assert scan["with"]["ignore-unfixed"] is False
     assert scan["with"]["severity"] == "CRITICAL,HIGH"
-    required = [
-        "Stage approved document models and offline probe inputs",
-        "Build the dedicated document image from the exact API digest",
-        "Publish document image build provenance",
-        "Sign and verify the immutable image",
-        "Scan the document image for blocking vulnerabilities",
-        "Generate the document SPDX SBOM",
-        "Attest and verify the document SBOM",
-        "Verify the offline document runtime against approved models and the API parent",
-        "Render and verify the three-image document deployment",
-        "Stage content-addressed independently reviewed gates",
-        "Qualify the complete API and structural image bundle",
-        "Qualify all three images and the document model bundle",
-    ]
+    prepare = "inputs.phase == 'prepare'"
+    qualify = "inputs.phase == 'qualify'"
+    required = {
+        "Stage approved document models and offline probe inputs": None,
+        "Build the dedicated document image from the exact API digest": prepare,
+        "Publish document image build provenance": prepare,
+        "Sign and verify the immutable image": None,
+        "Scan the document image for blocking vulnerabilities": None,
+        "Generate the document SPDX SBOM": None,
+        "Attest and verify the document SBOM": None,
+        "Verify the offline document runtime against approved models and the API parent": None,
+        "Render and verify the three-image document deployment": qualify,
+        "Stage content-addressed independently reviewed gates": qualify,
+        "Qualify the complete API and structural image bundle": qualify,
+        "Qualify all three images and the document model bundle": qualify,
+    }
     positions = []
-    for name in required:
+    for name, phase in required.items():
         step = next(step for step in steps if step["name"] == name)
-        assert not step.get("if") and not step.get("continue-on-error")
+        assert step.get("if") == phase and not step.get("continue-on-error")
         positions.append(steps.index(step))
     assert positions == sorted(positions)
     stage = steps[positions[-3]]["run"]

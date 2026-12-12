@@ -10,6 +10,8 @@ const DEFAULT_BACKEND_TIMEOUT_MS = 8_000;
 const MIN_BACKEND_TIMEOUT_MS = 1_000;
 const MAX_BACKEND_TIMEOUT_MS = 30_000;
 const MAX_GATEWAY_BODY_BYTES = 2 * 1024 * 1024;
+const FIELD_EVIDENCE_COMMAND =
+  /^\/api\/v1\/work-orders\/[^/]+\/tasks\/[^/]+\/(?:complete|artifacts\/presign)$/;
 export const PREDICTIVE_ASSESSMENT_RUN_TIMEOUT_MS = 30_000;
 // The API bounds fresh claim/source validation at ten seconds. Leave time for
 // the graph read and response without truncating that governed verification.
@@ -720,6 +722,33 @@ export async function proxyProductionBackendRequest(
           "INVALID_ANOMALY_COMMAND_IDEMPOTENCY_KEY",
           "Governed anomaly commands require an Idempotency-Key of 8 to 128 characters.",
           400,
+        ),
+      );
+    }
+  }
+
+  const expectedSubject = request.headers.get("x-windops-expected-subject");
+  if (
+    expectedSubject !== null &&
+    request.method === "POST" &&
+    FIELD_EVIDENCE_COMMAND.test(backendPath)
+  ) {
+    const subject = request.headers.get("oai-authenticated-user-id")?.trim();
+    if (!subject) {
+      return errorResponse(
+        new ProductionRuntimeError(
+          "UNAUTHENTICATED",
+          "A Sites authenticated user is required.",
+          401,
+        ),
+      );
+    }
+    if (expectedSubject !== subject) {
+      return errorResponse(
+        new ProductionRuntimeError(
+          "FIELD_DRAFT_SUBJECT_CHANGED",
+          "This evidence was saved under a different account.",
+          409,
         ),
       );
     }

@@ -10,10 +10,11 @@ const source = await readFile(
 test("shared DataTable owns the complete operational table contract", () => {
   assert.match(source, /searchTextForRow/);
   assert.match(source, /filterControls/);
-  assert.match(source, /getSortedRowModel/);
+  assert.match(source, /sortedRowModel: createSortedRowModel\(\)/);
   assert.match(source, /columnVisibility/);
   assert.match(source, /rowSelection/);
-  assert.match(source, /getPaginationRowModel/);
+  assert.match(source, /paginatedRowModel: createPaginatedRowModel\(\)/);
+  assert.doesNotMatch(source, /useLegacyTable|stockFeatures/);
   assert.match(source, /bulkActions/);
   assert.match(source, /downloadCsv/);
   assert.match(source, /onRowActivate/);

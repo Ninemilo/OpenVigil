@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import stat
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -29,10 +31,11 @@ Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")]
 ShortId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,35}$")]
 ReviewType = Literal["engineering", "safety", "economic", "resource", "compliance"]
+EVALUATION_DIAGNOSIS_MINIMUM_CONFIDENCE = 0.5
 
 
-def read_bundle_bytes(path: Path) -> bytes:
-    """Bounded regular-file reads with duplicate/non-finite JSON rejection."""
+def read_artifact_bytes(path: Path, *, max_bytes: int) -> bytes:
+    """Read a bounded regular file without following links."""
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("evaluation bundle must be a regular file")
     for part in (path.absolute(), *path.absolute().parents):
@@ -42,9 +45,14 @@ def read_bundle_bytes(path: Path) -> bytes:
         ):
             raise ValueError("evaluation bundle cannot use filesystem links")
     with path.open("rb") as handle:
-        raw = handle.read(16 * 1024 * 1024 + 1)
-    if len(raw) > 16 * 1024 * 1024:
-        raise ValueError("evaluation bundle exceeds 16 MiB")
+        raw = handle.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"evaluation bundle exceeds {max_bytes // (1024 * 1024)} MiB")
+    return raw
+
+
+def parse_bundle_json(raw: bytes, *, preserve_decimal: bool = False) -> object:
+    """Parse evaluation JSON without losing duplicate keys or non-finite values."""
 
     def pairs(items: list[tuple[str, object]]) -> dict[str, object]:
         result: dict[str, object] = {}
@@ -57,7 +65,20 @@ def read_bundle_bytes(path: Path) -> bytes:
     def reject_constant(value: str) -> None:
         raise ValueError("non-finite JSON value in evaluation bundle")
 
-    json.loads(raw, object_pairs_hook=pairs, parse_constant=reject_constant)
+    def finite_float(value: str) -> float | Decimal:
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("non-finite JSON value in evaluation bundle")
+        return Decimal(value) if preserve_decimal else parsed
+
+    return json.loads(
+        raw, object_pairs_hook=pairs, parse_constant=reject_constant, parse_float=finite_float
+    )
+
+
+def read_bundle_bytes(path: Path, *, max_bytes: int = 16 * 1024 * 1024) -> bytes:
+    raw = read_artifact_bytes(path, max_bytes=max_bytes)
+    parse_bundle_json(raw)
     return raw
 
 

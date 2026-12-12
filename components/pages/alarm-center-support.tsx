@@ -14,6 +14,7 @@ export const severityTone: Record<AlarmSeverity, StatusTone> = {
 };
 export const productionAlarmEventTypes = [
   "alarm.opened",
+  "alarm.group.changed",
   "alarm.acknowledged",
   "alarm.assigned",
   "alarm.unassigned",
@@ -162,6 +163,7 @@ export interface ProductionAlarmDetail {
   readonly alarm_id: string;
   readonly mission_id: string | null;
   readonly evidence: Record<string, unknown> | null;
+  readonly grouping_reason?: "late_unassigned" | "unit_mismatch";
 }
 
 export interface ProductionKnowledgeCaseCollection {

@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import {
   Bot,
   Check,
@@ -16,233 +15,10 @@ import {
 } from "lucide-react";
 import { Button, KeyValue, Progress } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/data-display/status-badge";
-import type { WorkOrder, WorkOrderTask } from "@/lib/types";
-import { asText } from "@/lib/utils";
+import type { WorkOrder } from "@/lib/types";
 import { useAccessibleDialog } from "@/lib/use-accessible-dialog";
-import { apiPost } from "@/lib/api-client";
-import {
-  FIELD_ARTIFACT_ACCEPT,
-  MAX_FIELD_ARTIFACT_BYTES,
-  WORKFLOW_WORK_ORDER_ID,
-  fieldContentType,
-  recordValue,
-  sha256Hex,
-  statusLabels,
-  type ArtifactUploadGrant,
-  type SchemaProperty,
-} from "./work-order-support";
-
-function FieldTaskCompletionForm({
-  workOrderId,
-  task,
-  onCompleted,
-  authorized,
-}: {
-  workOrderId: string;
-  task: WorkOrderTask;
-  onCompleted: () => Promise<void>;
-  authorized: boolean;
-}) {
-  const schema = recordValue(task.measurementSchema);
-  const properties = recordValue(schema.properties);
-  const required = new Set(
-    Array.isArray(schema.required)
-      ? schema.required.filter((value): value is string => typeof value === "string")
-      : [],
-  );
-  const initialMeasurement = Object.fromEntries(
-    Object.entries(properties)
-      .map(([name, value]) => [name, recordValue(value).const] as const)
-      .filter((entry) => entry[1] !== undefined),
-  );
-  const [measurement, setMeasurement] = useState<Record<string, unknown>>(initialMeasurement);
-  const [result, setResult] = useState("");
-  const [file, setFile] = useState<File | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const updateMeasurement = (name: string, raw: string, property: SchemaProperty) => {
-    setMeasurement((current) => {
-      const next = { ...current };
-      if (raw === "") {
-        delete next[name];
-        return next;
-      }
-      next[name] =
-        property.type === "number" || property.type === "integer"
-          ? Number(raw)
-          : property.type === "boolean"
-            ? raw === "true"
-            : raw;
-      return next;
-    });
-  };
-
-  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setError(null);
-    if (!authorized) {
-      setError("当前角色没有提交现场证据或完成任务的权限。");
-      return;
-    }
-    if (!file) {
-      setError("请选择现场证据文件。");
-      return;
-    }
-    if (file.size <= 0 || file.size > MAX_FIELD_ARTIFACT_BYTES) {
-      setError("现场证据文件必须在 1 Byte 到 50 MiB 之间。");
-      return;
-    }
-    const contentType = fieldContentType(file);
-    if (!contentType) {
-      setError("仅支持 JSON、PDF、JPEG、PNG、TXT 或 MP4 证据文件。");
-      return;
-    }
-    const missing = [...required].filter(
-      (name) => measurement[name] === undefined || measurement[name] === "",
-    );
-    if (missing.length) {
-      setError(`请填写必填测量字段：${missing.join("、")}。`);
-      return;
-    }
-    if (result.trim().length < 3) {
-      setError("请填写至少 3 个字符的现场结论。");
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const artifactSha256 = await sha256Hex(file);
-      const taskPath = `/api/backend/work-orders/${encodeURIComponent(workOrderId)}/tasks/${encodeURIComponent(task.id)}`;
-      const grant = await apiPost<ArtifactUploadGrant>(`${taskPath}/artifacts/presign`, {
-        file_name: file.name,
-        content_type: contentType,
-        artifact_sha256: artifactSha256,
-      });
-      const upload = await fetch(grant.upload_url, {
-        method: "PUT",
-        headers: grant.required_headers,
-        body: file,
-      });
-      if (!upload.ok) {
-        throw new Error(`对象存储上传失败（HTTP ${upload.status}）。`);
-      }
-      // Finish the response stream before refreshing the task or unmounting its form.
-      await upload.arrayBuffer();
-      await apiPost(`${taskPath}/complete`, {
-        result: result.trim(),
-        artifact_uri: grant.artifact_uri,
-        artifact_sha256: artifactSha256,
-        measurement,
-      });
-      await onCompleted();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "现场证据提交失败，请重试。");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <form className="field-evidence-form" onSubmit={(event) => void submit(event)}>
-      <div className="field-evidence-form__heading">
-        <span>
-          <ShieldCheck size={14} /> 当前可执行任务
-        </span>
-        <small className="mono">{task.schemaVersion ?? "schema-unversioned"}</small>
-      </div>
-      <strong>
-        {task.sequence}. {task.title}
-      </strong>
-      <div className="field-evidence-form__fields">
-        {Object.entries(properties).map(([name, rawProperty]) => {
-          const property = recordValue(rawProperty);
-          const label = typeof property.title === "string" ? property.title : name;
-          const enumValues = Array.isArray(property.enum) ? property.enum : null;
-          const constant = property.const;
-          return (
-            <label key={name}>
-              <span>
-                {label} {required.has(name) ? "*" : ""}
-              </span>
-              {constant !== undefined ? (
-                <input value={asText(constant)} readOnly aria-readonly="true" />
-              ) : enumValues ? (
-                <select
-                  value={asText(measurement[name])}
-                  onChange={(event) => updateMeasurement(name, event.target.value, property)}
-                  required={required.has(name)}
-                >
-                  <option value="">请选择</option>
-                  {enumValues.map((value) => (
-                    <option key={String(value)} value={String(value)}>
-                      {String(value)}
-                    </option>
-                  ))}
-                </select>
-              ) : property.type === "boolean" ? (
-                <select
-                  value={asText(measurement[name])}
-                  onChange={(event) => updateMeasurement(name, event.target.value, property)}
-                  required={required.has(name)}
-                >
-                  <option value="">请选择</option>
-                  <option value="true">是</option>
-                  <option value="false">否</option>
-                </select>
-              ) : (
-                <input
-                  type={
-                    property.type === "number" || property.type === "integer" ? "number" : "text"
-                  }
-                  step={
-                    property.type === "integer" ? 1 : property.type === "number" ? "any" : undefined
-                  }
-                  min={typeof property.minimum === "number" ? property.minimum : undefined}
-                  max={typeof property.maximum === "number" ? property.maximum : undefined}
-                  value={asText(measurement[name])}
-                  onChange={(event) => updateMeasurement(name, event.target.value, property)}
-                  required={required.has(name)}
-                />
-              )}
-              {typeof property.description === "string" ? (
-                <small>{property.description}</small>
-              ) : null}
-            </label>
-          );
-        })}
-        <label>
-          <span>现场结论 *</span>
-          <textarea
-            rows={3}
-            value={result}
-            onChange={(event) => setResult(event.target.value)}
-            placeholder="记录检查、测量和处置结论"
-            required
-          />
-        </label>
-        <label>
-          <span>不可变现场证据 *</span>
-          <input
-            type="file"
-            accept={FIELD_ARTIFACT_ACCEPT}
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-            required
-          />
-          <small>上传后由后端重新计算 SHA-256；最大 50 MiB。</small>
-        </label>
-      </div>
-      {error ? (
-        <p className="field-evidence-form__error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <Button type="submit" variant="primary" disabled={submitting || !authorized}>
-        <ShieldCheck size={14} /> {submitting ? "校验并提交中…" : "上传证据并完成任务"}
-      </Button>
-    </form>
-  );
-}
+import { FieldTaskEvidence } from "./field-task-evidence";
+import { WORKFLOW_WORK_ORDER_ID, statusLabels } from "./work-order-support";
 
 export function WorkOrderDrawer({
   workOrder,
@@ -255,7 +31,7 @@ export function WorkOrderDrawer({
   onComplete,
   onProductionTaskCompleted,
   canComplete,
-  canCompleteProductionTask,
+  productionSubject,
 }: {
   workOrder: WorkOrder;
   runtimeMode: "demo" | "production";
@@ -267,7 +43,7 @@ export function WorkOrderDrawer({
   onComplete: () => void;
   onProductionTaskCompleted: () => Promise<void>;
   canComplete: boolean;
-  canCompleteProductionTask: boolean;
+  productionSubject: string | null;
 }) {
   const dialogRef = useAccessibleDialog<HTMLElement>(onClose);
   const completed = workOrder.tasks.filter((task) => task.completed).length;
@@ -451,18 +227,22 @@ export function WorkOrderDrawer({
               </label>
             ))}
           </div>
-          {productionMode &&
-          nextProductionTask &&
-          (workOrder.status === "scheduled" || workOrder.status === "in-progress") ? (
-            canCompleteProductionTask ? (
-              <FieldTaskCompletionForm
-                key={nextProductionTask.id}
+          {productionMode ? (
+            productionSubject ? (
+              <FieldTaskEvidence
+                key={JSON.stringify([productionSubject, workOrder.id])}
                 workOrderId={workOrder.id}
-                task={nextProductionTask}
-                onCompleted={onProductionTaskCompleted}
-                authorized={canCompleteProductionTask}
+                subject={productionSubject}
+                tasks={workOrder.tasks}
+                task={
+                  workOrder.status === "scheduled" || workOrder.status === "in-progress"
+                    ? nextProductionTask
+                    : undefined
+                }
+                onRefresh={onProductionTaskCompleted}
               />
-            ) : (
+            ) : nextProductionTask &&
+              (workOrder.status === "scheduled" || workOrder.status === "in-progress") ? (
               <div
                 className="ai-generated-note"
                 role="status"
@@ -474,7 +254,7 @@ export function WorkOrderDrawer({
                   <small>提交证据和完成任务需要现场技术员及对应工单范围授权。</small>
                 </span>
               </div>
-            )
+            ) : null
           ) : null}
         </section>
         <section className="drawer-section">

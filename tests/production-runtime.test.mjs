@@ -125,6 +125,60 @@ test("predictive inference uses the explicit gateway timeout contract", () => {
   assert.equal(productionBackendRequestTimeoutMs("/api/v1/turbines", 8_000), 8_000);
 });
 
+test("graph workspace fetches summary and subgraph through one governed upstream read", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  const summary = { nodeCount: 2 };
+  const graph = { nodes: [{ entityId: "CLAIM-TEST" }], relationships: [] };
+  const graphPath = "/api/v1/knowledge-graph/entities/CLAIM-TEST/subgraph";
+  let rejectRead = false;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (!url.pathname.startsWith("/api/v1/knowledge-graph/")) return originalFetch(input, init);
+    requested.push(`${url.pathname}${url.search}`);
+    assert.match(new Headers(init?.headers).get("authorization") ?? "", /^Bearer /);
+    if (rejectRead) {
+      return backendJson({ error: { code: "READ_AUDIT_UNAVAILABLE" } }, { status: 503 });
+    }
+    const data =
+      url.searchParams.get("includeSummary") === "true"
+        ? { summary, graph }
+        : url.pathname === graphPath
+          ? graph
+          : summary;
+    return backendJson({ data, meta: { projectionBackend: "neo4j" } });
+  };
+  try {
+    const readWorkspace = () =>
+      worker.fetch(
+        sitesRequest("https://windops.example/api/knowledge-graph?entityId=CLAIM-TEST&depth=4"),
+        productionEnvironment,
+        context,
+      );
+    const response = await readWorkspace();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      data: { summary, graph },
+      meta: {
+        projectionBackend: "neo4j",
+        entityId: "CLAIM-TEST",
+        depth: 4,
+        proxiedFrom: "python-fastapi",
+      },
+    });
+    assert.deepEqual(requested, [`${graphPath}?depth=4&includeSummary=true`]);
+
+    requested.length = 0;
+    rejectRead = true;
+    const rejection = await readWorkspace();
+    assert.equal(rejection.status, 503);
+    assert.deepEqual(await rejection.json(), { error: { code: "READ_AUDIT_UNAVAILABLE" } });
+    assert.deepEqual(requested, [`${graphPath}?depth=4&includeSummary=true`]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("graph reads allow the bounded source proof without extending command or unrelated timeouts", () => {
   assert.equal(KNOWLEDGE_GRAPH_READ_TIMEOUT_MS, 15_000);
   for (const path of ["summary", "search", "entities/claim-id/subgraph"]) {
@@ -430,6 +484,48 @@ test("governed anomaly gateway commands require JSON and an idempotency key", as
     const forwarded = new Headers(upstreamRequest.init.headers);
     assert.equal(forwarded.get("content-type"), "application/json; charset=utf-8");
     assert.equal(forwarded.get("idempotency-key"), "anomaly-command-42");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("field evidence commands bind a recovered draft to the current Sites subject", async () => {
+  const originalFetch = globalThis.fetch;
+  const forwarded = [];
+  globalThis.fetch = async (input, init) => {
+    forwarded.push({ url: String(input), headers: new Headers(init.headers) });
+    return backendJson({ accepted: true });
+  };
+  try {
+    for (const command of ["artifacts/presign", "complete"]) {
+      const requestUrl = `https://windops.example/api/backend/work-orders/WO-42/tasks/task-42/${command}`;
+      const backendPath = `/api/v1/work-orders/WO-42/tasks/task-42/${command}`;
+      const send = (expectedSubject, signedIn = true) => {
+        const headers = {
+          "content-type": "application/json",
+          "idempotency-key": "work-order-test",
+          ...(expectedSubject === undefined
+            ? {}
+            : { "x-windops-expected-subject": expectedSubject }),
+        };
+        const init = { method: "POST", headers, body: "{}" };
+        const request = signedIn ? sitesRequest(requestUrl, init) : new Request(requestUrl, init);
+        return runWithWorkerEnv(productionEnvironment, () =>
+          proxyProductionBackendRequest(request, backendPath),
+        );
+      };
+      const before = forwarded.length;
+      const wrongSubject = await send("sites-user-84");
+      assert.equal(wrongSubject.status, 409);
+      assert.equal((await wrongSubject.json()).error.code, "FIELD_DRAFT_SUBJECT_CHANGED");
+      assert.equal((await send("sites-user-42", false)).status, 401);
+      assert.equal(forwarded.length, before);
+
+      assert.equal((await send("sites-user-42")).status, 200);
+      assert.equal((await send(undefined)).status, 200);
+      assert.equal(forwarded.length, before + 2);
+      assert.equal(forwarded[before].headers.get("x-windops-expected-subject"), null);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }

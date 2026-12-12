@@ -124,6 +124,62 @@ def assert_contained(manager: OwnedRoleProcesses, role: Role, members: tuple[Any
             assert os.getpgid(identity.pid) == manager.info(role).pid
 
 
+@pytest.mark.parametrize(
+    ("snapshots", "expected", "queries"),
+    [
+        ([(1, 1), (0, 0)], (101,), 1),
+        ([(2, 1), (1, 1)], (102,), 2),
+        ([(2, 1), (0, 0)], (), 2),
+        ([(2, 1), (1, 0), (0, 0)], "JOB_MEMBER_BOUND_EXCEEDED", 2),
+        ([(processes.MAX_MEMBERS + 1, 1), (1, 1)], "JOB_MEMBER_BOUND_EXCEEDED", 1),
+        ([(1, processes.MAX_MEMBERS + 1), (1, 1)], "JOB_MEMBER_BOUND_EXCEEDED", 1),
+        ([(2, 1), (processes.MAX_MEMBERS + 1, 1), (0, 0)], "JOB_MEMBER_BOUND_EXCEEDED", 2),
+        ([None, (1, 1)], "JOB_MEMBERS_UNAVAILABLE", 1),
+        ([(2, 1), None, (0, 0)], "JOB_MEMBERS_UNAVAILABLE", 2),
+    ],
+    ids=[
+        "immediately-complete",
+        "partial-then-complete",
+        "partial-then-empty",
+        "persistent-mismatch",
+        "assigned-over-bound",
+        "listed-over-bound",
+        "retry-over-bound",
+        "api-failure",
+        "retry-api-failure",
+    ],
+)
+def test_windows_job_membership_uses_only_a_complete_bounded_snapshot(
+    snapshots: list[tuple[int, int] | None], expected: tuple[int, ...] | str, queries: int
+) -> None:
+    calls = 0
+
+    class QueryFixture:
+        def QueryInformationJobObject(self, handle, information_class, buffer, size, _returned):
+            nonlocal calls
+            assert (
+                handle == 1 and information_class == 3 and size == ctypes.sizeof(processes._JobPids)
+            )
+            snapshot = snapshots[calls]
+            calls += 1
+            if snapshot is None:
+                return False
+            result = ctypes.cast(buffer, ctypes.POINTER(processes._JobPids)).contents
+            result.assigned, result.count = snapshot
+            result.pids[0] = 100 + calls
+            return True
+
+    job = object.__new__(processes._WindowsJob)
+    job.handle = 1
+    job.api = QueryFixture()
+    if isinstance(expected, str):
+        with pytest.raises(ProcessControlError, match=expected):
+            job.pids()
+    else:
+        assert job.pids() == expected
+    assert calls == queries
+
+
 def start_sentinel() -> subprocess.Popen[bytes]:
     return subprocess.Popen(
         [

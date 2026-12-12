@@ -1,4 +1,5 @@
-from typing import Any
+from datetime import datetime
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy import select
@@ -15,10 +16,16 @@ from windops_backend.errors import (
 )
 from windops_backend.models import (
     Alarm,
+    AlarmGroupMember,
     Mission,
 )
 from windops_backend.schemas import (
     AlarmCommandRequest,
+)
+from windops_backend.services.alarm_group_queries import (
+    group_detail,
+    grouped_missions_for_alarms,
+    list_groups,
 )
 from windops_backend.services.alarms import execute_alarm_command
 
@@ -32,9 +39,27 @@ async def alarms(
     severity: str | None = None,
     cursor: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
+    view: Literal["raw", "groups"] = "raw",
+    group_mode: Literal["grouped", "shadow"] = "grouped",
+    start: datetime | None = None,
+    end: datetime | None = None,
     session: AsyncSession = Depends(get_session),
     _principal: Principal = Depends(require_read_access),
 ) -> dict[str, Any]:
+    policy = _principal.graph_access_policy()
+    if view == "groups":
+        return await list_groups(
+            session,
+            policy,
+            turbine_id=turbine_id,
+            status_filter=status_filter,
+            severity=severity,
+            cursor=cursor,
+            limit=limit,
+            mode=group_mode,
+            start=start,
+            end=end,
+        )
     statement = select(Alarm)
     if turbine_id:
         statement = statement.where(Alarm.turbine_id == turbine_id)
@@ -59,6 +84,11 @@ async def alarms(
         else []
     )
     mission_by_alarm = {str(alarm_id): str(mission_id) for alarm_id, mission_id in mission_rows}
+    mission_by_alarm.update(
+        await grouped_missions_for_alarms(
+            session, policy, [row.id for row in page if row.id not in mission_by_alarm]
+        )
+    )
     return {
         "count": len(page),
         "next_cursor": page[-1].id if has_more and page else None,
@@ -111,13 +141,32 @@ async def execute_alarm_command_api(
 @router.get("/alarms/{alarm_id}", tags=["alarms"])
 async def alarm_detail(
     alarm_id: str,
+    view: Literal["raw", "group"] = "raw",
+    group_mode: Literal["grouped", "shadow"] | None = None,
+    cursor: str | None = None,
+    change_cursor: int | None = Query(default=None, ge=1, le=2**63 - 1),
+    limit: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
     _principal: Principal = Depends(require_read_access),
 ) -> dict[str, Any]:
+    policy = _principal.graph_access_policy()
+    if view == "group":
+        return await group_detail(
+            session,
+            policy,
+            alarm_id,
+            cursor=cursor,
+            limit=limit,
+            mode=group_mode,
+            change_cursor=change_cursor,
+        )
     alarm = await session.get(Alarm, alarm_id)
     if alarm is None:
         raise NotFoundError(f"alarm {alarm_id} was not found")
     mission_id = await session.scalar(select(Mission.id).where(Mission.alarm_id == alarm.id))
+    if mission_id is None:
+        mission_id = (await grouped_missions_for_alarms(session, policy, [alarm.id])).get(alarm.id)
+    grouping = await session.get(AlarmGroupMember, alarm.id)
     return {
         "alarm_id": alarm.id,
         "turbine_id": alarm.turbine_id,
@@ -136,4 +185,9 @@ async def alarm_detail(
         "updated_at": alarm.updated_at,
         "evidence": alarm.evidence,
         "mission_id": mission_id,
+        **(
+            {"grouping_reason": grouping.reason}
+            if grouping is not None and grouping.mode == "grouped" and grouping.group_id is None
+            else {}
+        ),
     }

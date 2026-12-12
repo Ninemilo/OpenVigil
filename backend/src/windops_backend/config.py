@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from windops_backend.alarm_grouping_contract import AlarmGroupingRule
 from windops_backend.enums import Environment
 from windops_backend.structural_provenance import deployment_identity
 
@@ -250,6 +251,7 @@ class Settings(BaseSettings):
     scada_ingest_api_key: SecretStr = SecretStr("dev-scada-key-replace-before-use-0001")
     ingest_source_api_keys: dict[str, SecretStr] = Field(default_factory=dict)
     telemetry_source_policies: dict[str, TelemetrySourcePolicy] = Field(default_factory=dict)
+    alarm_grouping_rules: dict[str, AlarmGroupingRule] = Field(default_factory=dict)
     event_stream_poll_milliseconds: int = Field(default=1_000, ge=100, le=10_000)
     event_stream_connection_seconds: int = Field(default=25, ge=5, le=25)
     eam_enabled: bool = False

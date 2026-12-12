@@ -9,6 +9,8 @@
 和 `business-cross-layer-e2e` 全部为 completed/success。管理员还需在 GitHub 的
 Settings → Rules / Branch protection 核对实际必需检查；发布脚本清单不等同于远端保护设置。
 
+需要重新生成发布候选的业务证据时，使用 GitHub Actions 的 **Re-run all jobs**。部分重跑会保留此前成功任务的输出，业务场景和汇总只读取本次尝试编号下的构建及报告，会因缺件失败。全部重跑会在同一尝试中生成共享构建、五个场景报告和业务汇总收据。 [GitHub Actions 重跑说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+
 CARE 检查使用 `[self-hosted, linux, x64, windops-care-v6]`，不执行 PR 代码。在仓库
 Settings → Actions → Runners 注册受控 Linux x64 主机，添加 `windops-care-v6` 标签，
 安装 Docker 与 PostgreSQL 客户端工具并启动 runner 服务。未注册、离线或标签不匹配会使
@@ -30,13 +32,25 @@ go.mod/go.sum，替代已无法公开拉取的旧 registry 镜像；不依赖开
 提交修复后，必须检查主分支新 SHA 的七项结果；旧提交成功、本地成功、queued、cancelled
 或 skipped 均不能作为该提交全部通过的证据。
 
+`business-candidate` 在每次工作流尝试中只构建一次生产前端。五个场景下载同一份 `dist`，
+并在启动依赖前核对制品文件和后端源码文件的联合摘要。`business-cross-layer-e2e` 汇总
+同一次尝试的五份报告时，逐项核对摘要清单与构建任务的输出。重跑失败任务时如缺少当前
+尝试的候选制品，请重跑所有任务以生成完整证据。
+
+维护场景另外上传
+`field-competition-browser.json`，只记录测试任务标识与两份原件摘要。汇总核对归档告警
+分组、弱网回放与有效完成回执计数，用浏览器收据的精确文件摘要绑定报告，并核对胜出
+摘要指向已验证的存储对象。缺收据、换任务、同字节或内容变更均使汇总失败。
+
 ## 1. 变更与构建门禁
 
 - 记录 Git 提交、构建制品摘要和审批单号。
 - 执行前端 `format:check`、`typecheck`、`lint`、完整构建与测试。
 - 执行后端 Ruff、MyPy、完整 Pytest、Bandit、pip-audit 和 `pnpm audit --prod`。
 - 确认 Alembic 从 `0015_alarm_command_state` 升级到唯一 head
-  `0033_knowledge_numeric_review`，并保留离线 SQL 审阅结果。
+  `0035_alarm_unassigned_rule`。从同一提交的 `backend-coverage-<sha>` 下载并核对
+  `postgresql-supported-upgrade.sql` 及其 `.sha256`，以该 SQL 留存审阅结果。`0024_care_benchmark_metadata`
+  的历史成功试验数据预检由在线迁移执行，需另核对 `postgres-contract` 证据。
 - 核心集合的 10 万行查询计划、延迟与响应预算遵循
   [collection-performance.md](collection-performance.md)，并保留 JUnit 指标证据。
 - 检查 `/api/v1/platform/configuration-status` 的
@@ -58,7 +72,7 @@ windops-deployment-policy `
 内嵌 Secret、错误/占位镜像、root/特权容器、缺失资源限制或探针、无目标约束的 egress、
 可用性策略缺失以及未批准的备份存储类。
 
-受保护的 `release-candidate` workflow 只能从 `main` 的同一 commit 构建，并要求
+受保护的 `release-candidate` workflow 以 `main` 的同一提交执行 `prepare` 和 `qualify`，并要求
 `frontend`、`backend`、`postgres-contract`、`care-postgres-contract`、`browser-e2e` 与
 `real-cross-layer-e2e`、`business-cross-layer-e2e` 七个 prior check 已成功。基础镜像来自
 `backend/deploy/release-policy.json` 中固定的 Python 3.12.11/Trixie digest；所有 GitHub
@@ -68,6 +82,20 @@ production health/ready smoke、精确 digest 清单、真实外部验收 JUnit�
 标准报告、manifest 和最终 verifier qualification。
 任何缺失、skip 或保护环境配置缺失都会失败，不得以手工 tag 或仓库占位摘要继续。
 
+五个业务场景的汇总任务成功后发布 `business-validation-<run_id>-<run_attempt>`，
+其中包含同一次构建的联合指纹及五份场景报告的原始字节摘要。发布流程从选中的 GitHub
+Actions 检查定位 `main` 上同一提交的 CI 运行、尝试和汇总任务，下载并核对该收据。
+运行、尝试、任务或收据身份不符，或者制品已过期时，发布流程在使用镜像前停止。
+`external_release` 同时引用 `business-matrix-receipt.json` 和 `business-ci-provenance.json`，
+将 CI 构建指纹关联到发布 ID 和同一提交的生产镜像 digest。它还引用两阶段共用的
+`prepared-release.json`。
+
+### 先准备镜像，再执行验收
+
+1. 在受保护环境运行 `prepare`，传入 `release_id`。该阶段构建、签名、扫描三类生产镜像，验证制品来源和专用镜像运行探针，发布 `release-prepared-<run_id>-<attempt>`。交接收据包含同提交的业务 CI、镜像仓库、API、结构和文档 digest、OCR 模型清单及发布包身份。
+2. 使用收据中 `仓库@sha256:摘要` 的三类引用执行独立验收。Sites 端从同一收据配置 `WINDOPS_BACKEND_EXPECTED_RELEASE_ID`、`WINDOPS_BACKEND_EXPECTED_COMMIT_SHA` 和 `WINDOPS_BACKEND_EXPECTED_IMAGE_DIGEST`。上传受保护的独立证据 ZIP，登记字节摘要和读取凭据。
+3. 在同一 `main` 提交运行 `qualify`，传入原 `release_id`、`prepare_run_id` 和 `prepare_attempt`。工作流核对制品来自成功完成的准备任务，验证三类镜像的 GitHub 构建证明，并使用原摘要执行签名、扫描、生产依赖及最终门禁。镜像、OCR 包、政策或业务 CI 收据变更时，检查对应准备与验收输入后重新交接。
+
 同一候选镜像还必须执行 `windops-care-workload-smoke`，真实覆盖 Parquet 断点、恢复和
 幂等重放。独立证据 ZIP 必须包含
 `artifacts/care/care-full-scale-release-evidence.json` 及其引用的十个精确角色原始制品；
@@ -76,9 +104,14 @@ fold、资源限制、只读源、事务重放、专用 CARE bucket 和四个运
 小型镜像 smoke 或受保护全量验收任一缺失，`external_release` 报告的精确检查集合即不完整。
 
 流水线本身直接生成镜像扫描、SBOM、签名、部署策略和生产镜像联合依赖五类标准报告。
-迁移回滚、DR、DAST、WCAG/视觉、SLO 与 Sites 发布后六类报告来自隔离的独立验收运行，
+迁移回滚、DR、DAST、WCAG/视觉、SLO 与 Sites 发布后六类 API 报告来自隔离的独立验收运行。
+同一 ZIP 的 `reports/` 还需提供 `structural_runtime.json` 和 `document_runtime.json`，
+分别绑定准备阶段的结构和文档镜像，连同上述 CARE 报告及原件一并交付。制品
 通过受保护的 HTTPS 制品地址和预先登记的 ZIP SHA-256 进入候选流水线；安全解包器只允许
-`reports/` 与 `artifacts/`，拒绝路径逃逸、符号链接、覆盖、缺项和超限制品。独立报告同样
+`reports/` 与 `artifacts/`，拒绝路径逃逸、符号链接、覆盖、缺项和超限制品。ZIP 内每级路径
+须采用可见名称。GitHub 制品上传会拒绝双引号、冒号、尖括号、竖线、星号、问号、回车和换行。
+打包时可用 `well-known` 代替 `.well-known`，时间戳可用 `T023000Z` 代替 `T02:30:00Z`。
+在报告或制品元数据保留原始路径，并让报告引用 ZIP 内实际路径及文件摘要。独立报告同样
 必须使用当前 schema，且必须在 72 小时证据窗口内绑定本候选的 release ID、commit、镜像
 digest 和 `evidence_set_id`，因此不能复用上一轮候选的报告。
 
@@ -211,8 +244,10 @@ windops-dr-drill --output-dir <approved-evidence-directory> `
 - 后端必须为每个 Sites 人员主体配置
   `WINDOPS_IDENTITY_SCOPE_MAPPINGS`，至少包含租户或风场范围，并按职责声明
   `data_scopes`；没有映射的生产主体只能得到 `GRAPH_SCOPE_REQUIRED`，不能读取知识图谱。
-- 发布后验证 `/api/runtime` 返回预期 release ID、完整 commit SHA 与镜像摘要，并验证
-  22 个生产工作区、SSE 断点重放、审批与工单写入、证据
+- 保存 Sites 的 `GET /api/runtime` 原始响应体到 `artifacts/`，以 `application/json`
+  由 `runtime_release_identity` 检查引用。生成门禁报告和最终验收时都核对实际响应中的
+  release ID、完整 commit SHA、镜像摘要、生产就绪状态及 fixture 回退设置。
+- 验证 22 个生产工作区、SSE 断点重放、审批与工单写入、证据
   上传、报告导出、知识检索、知识图谱租户/风场边界、模型推理、指标抓取和追踪关联。
 - 使用两个不同的 Sites 主体分别读取同一图谱实体：允许主体只能看到已授权租户/风场/数据域，
   未映射主体必须得到 `GRAPH_SCOPE_REQUIRED`，跨租户实体必须以 `404` 隐藏，不得通过

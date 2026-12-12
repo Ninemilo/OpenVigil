@@ -13,23 +13,43 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { flexRender } from "@tanstack/react-table";
+import {
+  columnSizingFeature,
+  columnVisibilityFeature,
+  createPaginatedRowModel,
+  createSortedRowModel,
+  flexRender,
+  rowPaginationFeature,
+  rowSelectionFeature,
+  rowSortingFeature,
+  sortFns,
+  tableFeatures,
+  useTable,
+} from "@tanstack/react-table";
 import type {
+  ColumnDef,
   ColumnVisibilityState,
   PaginationState,
   RowData,
   RowSelectionState,
   SortingState,
 } from "@tanstack/react-table";
-import {
-  getCoreRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
-  useLegacyTable,
-} from "@tanstack/react-table/legacy";
 import type { LegacyColumnDef } from "@tanstack/react-table/legacy";
 
 import styles from "./data-table.module.css";
+
+const features = tableFeatures({
+  columnSizingFeature,
+  columnVisibilityFeature,
+  rowPaginationFeature,
+  rowSelectionFeature,
+  rowSortingFeature,
+  paginatedRowModel: createPaginatedRowModel(),
+  sortedRowModel: createSortedRowModel(),
+  sortFns,
+});
+
+type OperationalColumn<TData extends RowData> = ColumnDef<typeof features, TData, unknown>;
 
 function SelectionCheckbox({
   indeterminate = false,
@@ -123,7 +143,7 @@ export function DataTable<TData extends RowData>({
     return data.filter((row) => searchTextForRow(row).toLocaleLowerCase().includes(normalized));
   }, [data, query, searchTextForRow]);
 
-  const selectionColumn = useMemo<LegacyColumnDef<TData, unknown>>(
+  const selectionColumn = useMemo<OperationalColumn<TData>>(
     () => ({
       id: "select",
       header: ({ table }) => (
@@ -151,12 +171,15 @@ export function DataTable<TData extends RowData>({
     }),
     [],
   );
-  const tableColumns = useMemo(
-    () => [selectionColumn, ...columns] as LegacyColumnDef<TData, unknown>[],
+  // Existing column definitions were typed with every feature enabled. Their
+  // render callbacks use the row and the column options supported by this table.
+  const tableColumns = useMemo<OperationalColumn<TData>[]>(
+    () => [selectionColumn, ...(columns as unknown as readonly OperationalColumn<TData>[])],
     [columns, selectionColumn],
   );
 
-  const table = useLegacyTable({
+  const table = useTable({
+    features,
     data: filteredData,
     columns: tableColumns,
     state: { sorting, columnVisibility, rowSelection, pagination },
@@ -166,14 +189,7 @@ export function DataTable<TData extends RowData>({
     onPaginationChange: setPagination,
     getRowId,
     enableRowSelection: true,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
   });
-
-  useEffect(() => {
-    table.setPageIndex(0);
-  }, [filteredData, table]);
 
   const visibleRows = table.getRowModel().rows;
   const selectedCount = Object.keys(rowSelection).length;

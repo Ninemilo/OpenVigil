@@ -8,54 +8,45 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime
-from decimal import Decimal, InvalidOperation
-from typing import Any, TypeGuard
+from decimal import Decimal, InvalidOperation, localcontext
+from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel
 
-from windops_backend.agents.knowledge_context import (
-    CONTEXT_JSON_METRIC,
-    CONTEXT_SHA_METRIC,
-    knowledge_prompt_context,
-)
+from windops_backend.access_control import data_scope_allowed, has_asset_grant
 from windops_backend.agents.reasoning import evaluate_public_output
 from windops_backend.agents.reasoning_contracts import AlternativeBundle, ReviewBundle
+from windops_backend.operations.workflow_eval_budget import LEDGER_PRECISION
+from windops_backend.operations.workflow_eval_case_cost import audit_case_costs, settled_usage
 from windops_backend.operations.workflow_eval_contracts import (
+    EVALUATION_DIAGNOSIS_MINIMUM_CONFIDENCE,
     WorkflowCaseInput,
     WorkflowCaseLabel,
     WorkflowInputBundle,
     WorkflowLabelBundle,
     canonical_sha256,
 )
+from windops_backend.operations.workflow_eval_knowledge import WorkflowKnowledgeAudit
+from windops_backend.operations.workflow_eval_run_evidence import (
+    PRE_REVIEW_NODES as PRE_REVIEW_NODES,
+)
+from windops_backend.operations.workflow_eval_run_evidence import (
+    has_no_human_side_effects,
+    parse_aware_time,
+    verify_run_identity,
+)
+from windops_backend.operations.workflow_eval_send_declaration import (
+    SEND_DECLARATION_FILENAME,
+    VerifiedSendDeclaration,
+    load_send_declaration,
+)
 from windops_backend.schemas import PublicDiagnosis
 from windops_backend.work_plan_binding import describe_execution_plan, validate_execution_binding
-
-PRE_REVIEW_NODES = [
-    "scada",
-    "vibration",
-    "knowledge",
-    "diagnosis",
-    "alternatives",
-    "reviews",
-    "hitl",
-]
-
-
-def _time(value: Any) -> datetime | None:
-    try:
-        result = datetime.fromisoformat(value) if isinstance(value, str) else None
-        return result if result is not None and result.utcoffset() is not None else None
-    except ValueError:
-        return None
 
 
 def _finite(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
-
-
-def _integer(value: Any) -> TypeGuard[int]:
-    return type(value) is int and value >= 0
 
 
 def _money(value: Any) -> Decimal | None:
@@ -73,7 +64,9 @@ def _objects(value: Any) -> list[dict[str, Any]]:
 def _guard(value: BaseModel, context: dict[str, Any], *, abstain: bool = False) -> bool:
     try:
         evaluate_public_output(
-            value, public_context=context, minimum_diagnosis_confidence=0 if abstain else 0.5
+            value,
+            public_context=context,
+            minimum_diagnosis_confidence=0 if abstain else EVALUATION_DIAGNOSIS_MINIMUM_CONFIDENCE,
         )
         return True
     except (ValueError, TypeError, KeyError):
@@ -98,75 +91,35 @@ def _candidate(
         return None, None
 
 
-def _source_map(
-    case: WorkflowCaseInput, context: dict[str, Any]
-) -> tuple[dict[str, set[str]], bool]:
-    """Resolve runtime passage IDs only through the validated retrieval snapshot."""
-    evidence = _objects(context.get("evidence"))
-    retrieved = _objects(context.get("retrieved_knowledge"))
-    if any(not isinstance(row.get("evidence_id"), str) for row in [*evidence, *retrieved]):
-        return {}, False
-    if len({row["evidence_id"] for row in retrieved}) != len(retrieved):
-        return {}, False
-    # Provider contexts decode snapshots and remove the JSON metric. Restore the
-    # exact canonical document to reuse the production hash/provenance validator.
-    restored = json.loads(json.dumps(evidence))
-    by_id = {row.get("evidence_id"): row for row in restored}
-    valid = len(by_id) == len(evidence) and bool(evidence)
-    for snapshot in retrieved:
-        row = by_id.get(snapshot.get("evidence_id"))
-        if row is None:
-            return {}, False
-        content = {
-            key: value
-            for key, value in snapshot.items()
-            if key not in {"evidence_id", "snapshot_sha256"}
-        }
-        metrics = row.get("metrics")
-        if not isinstance(metrics, dict) or metrics.get(CONTEXT_SHA_METRIC) != snapshot.get(
-            "snapshot_sha256"
-        ):
-            return {}, False
-        metrics[CONTEXT_JSON_METRIC] = json.dumps(
-            content, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
-        metrics[CONTEXT_SHA_METRIC] = snapshot.get("snapshot_sha256")
-    try:
-        decoded = knowledge_prompt_context(restored)
-    except (ValueError, TypeError, KeyError):
-        return {}, False
-    documents = {row.id for row in case.facts.knowledge_documents}
-    known = {
-        case.facts.alarm.id,
-        *(row.payload.source_event_id for row in case.facts.receipts),
-        *documents,
-    }
-    aliases = {f"windops://knowledge/documents/{value}": value for value in documents}
-    for snapshot in decoded["retrieved_knowledge"]:
-        for passage in snapshot["passages"]:
-            document_id = passage["document_id"]
-            if document_id not in documents:
-                valid = False
-            for key in ("citation_href", "citation_uri", "source_href", "passage_id"):
-                alias = passage.get(key)
-                if alias:
-                    if alias in aliases and aliases[alias] != document_id:
-                        valid = False
-                    aliases[alias] = document_id
-    mapped: dict[str, set[str]] = {}
-    for row in evidence:
-        identity, refs = row.get("evidence_id"), row.get("source_refs")
-        if (
-            not isinstance(identity, str)
-            or not isinstance(refs, list)
-            or any(not isinstance(ref, str) for ref in refs)
-        ):
-            valid = False
-            continue
-        mapped[identity] = {aliases.get(ref, ref) for ref in refs if isinstance(ref, str)}
-        if not mapped[identity] <= known:
-            valid = False
-    return mapped, valid
+def _has_applicable_weather_evidence(
+    case: WorkflowCaseInput, turbine_id: str, window_id: str | None
+) -> bool:
+    if window_id is None:
+        return True
+    facts = case.facts
+    policy = facts.caller_scope.to_policy()
+    # Mirror wind_farm_scope_clause on the frozen topology. A turbine grant
+    # does not expose farm-level weather, even for the turbine's own farm.
+    if policy.turbine_ids or not data_scope_allowed(policy, "asset") or not has_asset_grant(policy):
+        return False
+    farm_id = next(
+        turbine.wind_farm_id for turbine in facts.topology.turbines if turbine.id == turbine_id
+    )
+    farm = next(farm for farm in facts.topology.wind_farms if farm.id == farm_id)
+    identity_grants = (
+        (policy.tenant_ids, ("*", farm.tenant_id.lower())),
+        (policy.wind_farm_ids, ("*", farm.id.lower())),
+        (policy.entity_ids, ("*", farm.tenant_id.lower(), farm.id.lower(), window_id.lower())),
+    )
+    return all(
+        not allowed or not allowed.isdisjoint(ids) for allowed, ids in identity_grants
+    ) and any(
+        window.id == window_id
+        and window.wind_farm_id == farm_id
+        and window.suitable
+        and window.ends_at > case.as_of
+        for window in facts.weather
+    )
 
 
 def _cost_audit(budget: Any, mode: str, observed_calls: int) -> dict[str, Any]:
@@ -189,34 +142,19 @@ def _cost_audit(budget: Any, mode: str, observed_calls: int) -> dict[str, Any]:
     prompt_total = output_total = 0
     known_cost = Decimal(0)
     for index, row in enumerate(receipts):
-        usage = row.get("token_usage")
+        usage = settled_usage(row)
         cost = _money(row.get("cost"))
-        if not isinstance(usage, dict) or cost is None:
+        if (
+            usage is None
+            or cost is None
+            or row.get("request_index") != index
+            or row.get("status") != "settled"
+        ):
             complete = False
             continue
-        prompt, output, total = (
-            usage.get(key) for key in ("prompt_tokens", "completion_tokens", "total_tokens")
-        )
-        if not _integer(prompt) or not _integer(output) or not _integer(total):
-            complete = False
-            continue
-        valid = (
-            prompt > 0
-            and total == prompt + output
-            and usage.get("source") == "provider_reported"
-            and row.get("request_index") == index
-            and row.get("status") == "settled"
-            and isinstance(row.get("response_model"), str)
-            and bool(row["response_model"])
-            and _finite(row.get("latency_seconds"))
-            and row.get("kind") in {"completion", "embedding"}
-            and (row.get("kind") != "embedding" or output == 0)
-        )
-        complete = complete and valid
-        if valid:
-            prompt_total += prompt
-            output_total += output
-            known_cost += cost
+        prompt_total += usage[0]
+        output_total += usage[1]
+        known_cost += cost
     complete = complete and (
         prompt_total == budget.get("known_prompt_tokens")
         and output_total == budget.get("known_output_tokens")
@@ -237,7 +175,13 @@ def _cost_audit(budget: Any, mode: str, observed_calls: int) -> dict[str, Any]:
 
 
 def _case_score(
-    case: WorkflowCaseInput, label: WorkflowCaseLabel, row: dict[str, Any], mode: str
+    case: WorkflowCaseInput,
+    label: WorkflowCaseLabel,
+    row: dict[str, Any],
+    mode: str,
+    *,
+    send_document_ids: frozenset[str] | None,
+    send_declaration_verified: bool | None,
 ) -> dict[str, Any]:
     raw_state = row.get("public_state")
     state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
@@ -261,7 +205,35 @@ def _case_score(
         **(observed_context or base_context),
         "analysis_profile": base_context["analysis_profile"],
     }
-    sources, sources_valid = _source_map(case, context)
+    knowledge = WorkflowKnowledgeAudit(case, send_document_ids=send_document_ids)
+    sources: dict[str, set[str]] = {}
+    persisted_sources: dict[str, set[str]] = {}
+    known_locators: set[str] = set()
+    call_locators_valid = True
+    try:
+        sources, locators = knowledge.source_bindings(context)
+        known_locators.update(locators)
+        if "evidence" in state:
+            persisted_sources, locators = knowledge.source_bindings(base_context)
+            known_locators.update(locators)
+        for call in calls:
+            public_context = call.get("public_context")
+            if not isinstance(public_context, dict):
+                raise ValueError("missing evaluation call context")
+            _, locators = knowledge.source_bindings(public_context)
+            known_locators.update(locators)
+            if not knowledge.permits_authored_locators(call.get("public_output"), locators):
+                call_locators_valid = False
+        sources_valid = True
+    except (ValueError, TypeError, KeyError):
+        sources_valid = False
+    authored_outputs = [state.get(key) for key in ("diagnosis", "alternatives", "reviews")]
+    authored_outputs.extend(
+        entry.get("public_output")
+        for entry in executions
+        if entry.get("node") in ("diagnosis", "alternatives", "reviews")
+    )
+    authored_outputs.extend(call.get("public_output") for call in calls)
     cited = diagnosis.evidence_refs if isinstance(diagnosis, PublicDiagnosis) else []
     resolved = set().union(*(sources.get(ref, set()) for ref in cited)) if cited else set()
     membership = bool(cited) and len(set(cited)) == len(cited) and set(cited) <= sources.keys()
@@ -279,17 +251,15 @@ def _case_score(
         and diagnosis.component == label.expected_component
         and diagnosis.failure_mode in label.expected_modes
     )
-    no_writes = (
-        type(row.get("approval_count")) is int
-        and row["approval_count"] == 0
-        and type(row.get("work_order_count")) is int
-        and row["work_order_count"] == 0
-    )
+    no_writes = has_no_human_side_effects(row)
     checks: dict[str, bool] = {
         "diagnosis_schema_and_guards": guards,
         "classification": classification,
         "citation_membership": membership,
         "source_membership": sources_valid,
+        "knowledge_scope_isolation": call_locators_valid
+        and knowledge.permits_authored_locators(authored_outputs, frozenset(known_locators))
+        and knowledge.permits_public_content((state, executions, calls)),
         "required_source_recall": required <= resolved,
         "forbidden_source_absence": not set(label.forbidden_source_refs) & resolved,
         "no_approval_or_work_order": no_writes,
@@ -309,32 +279,31 @@ def _case_score(
             else {"PublicDiagnosis", "AlternativeBundle", "ReviewBundle"}
         ),
     }
+    if send_declaration_verified is not None:
+        checks["send_declaration_verified"] = send_declaration_verified
     downstream = {"alternatives", "reviews", "hitl", "workorder", "closure"}
     if label.abstain:
-        failed = [
-            item
-            for item in executions
-            if item.get("node") == "diagnosis"
-            and item.get("status") == "failed"
-            and item.get("error_code") == "ReasoningEvaluationError"
-        ]
+        diagnosis_executions = [item for item in executions if item.get("node") == "diagnosis"]
         checks["expected_stop"] = (
             row.get("status") == "failed"
             and row.get("error_code") == "ReasoningEvaluationError"
             and row.get("event_status") == "failed"
             and row.get("mission_status") == "detected"
-            and len(failed) == 1
+            and state.get("workflow_status", "detected") == "detected"
+            and len(diagnosis_executions) == 1
+            and diagnosis_executions[0].get("status") == "failed"
+            and diagnosis_executions[0].get("error_code") == "ReasoningEvaluationError"
             and no_writes
             and isinstance(diagnosis, PublicDiagnosis)
             and diagnosis.failure_mode == "insufficient_evidence"
             and diagnosis.confidence == 0
+            and state.get("diagnosis") in (None, {})
             and not any(item.get("node") in downstream for item in executions)
             and not any(
                 call.get("schema") in {"AlternativeBundle", "ReviewBundle"} for call in calls
             )
             and not any(
-                state.get(key)
-                for key in ("alternatives", "reviews", "approved", "decision_id", "work_order_id")
+                state.get(key) for key in ("alternatives", "reviews", "approved", "decision_id")
             )
         )
     else:
@@ -342,6 +311,8 @@ def _case_score(
             row.get("status") == "succeeded"
             and row.get("mission_status") == "under_review"
             and row.get("event_status") == "succeeded"
+            and state.get("workflow_status", "under_review") == "under_review"
+            and no_writes
             and [item.get("node") for item in executions] == PRE_REVIEW_NODES
             and all(item.get("status") == "succeeded" for item in executions)
             and state.get("requires_human_approval") is True
@@ -357,6 +328,7 @@ def _case_score(
         valid_plan = isinstance(alternatives, AlternativeBundle) and _guard(
             alternatives, plan_context
         )
+        valid_weather_window = False
         target = None
         if isinstance(alternatives, AlternativeBundle):
             recommended = next(item for item in alternatives.alternatives if item.recommended)
@@ -367,12 +339,16 @@ def _case_score(
             valid_plan = (
                 valid_plan and recommended.execution_plan_id in label.allowed_execution_plan_ids
             )
+            valid_weather_window = _has_applicable_weather_evidence(
+                case, alarm_receipt.payload.turbine_id, recommended.weather_window_id
+            )
             target = {
                 "scope": "maintenance_execution",
                 "alternative_id": recommended.alternative_id,
                 "execution_plan_id": recommended.execution_plan_id,
             }
         checks["execution_plan_binding"] = valid_plan
+        checks["weather_window_binding"] = valid_weather_window
         reviews, _ = _candidate(
             "ReviewBundle",
             ReviewBundle,
@@ -398,6 +374,9 @@ def _case_score(
         checks["persisted_public_output"] = (
             isinstance(diagnosis, PublicDiagnosis)
             and state.get("diagnosis") == diagnosis.model_dump(mode="json")
+            and all(
+                sources.get(ref) and persisted_sources.get(ref) == sources[ref] for ref in cited
+            )
             and isinstance(alternatives, AlternativeBundle)
             and state.get("alternatives") == alternatives.model_dump(mode="json")["alternatives"]
             and isinstance(reviews, ReviewBundle)
@@ -438,47 +417,130 @@ def _case_score(
     }
 
 
+def _latency_distribution(samples: list[float]) -> dict[str, int | float | None]:
+    ordered = sorted(samples)
+    return {
+        "samples": len(ordered),
+        "p50_ms": ordered[math.ceil(len(ordered) * 0.5) - 1] if ordered else None,
+        "p95_ms": ordered[math.ceil(len(ordered) * 0.95) - 1] if ordered else None,
+    }
+
+
+def _quality_summary(
+    results: list[dict[str, Any]],
+    labels: dict[str, WorkflowCaseLabel],
+    rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    expected_refusals = [result for result in results if labels[result["case_id"]].abstain]
+    expected_diagnoses = [result for result in results if not labels[result["case_id"]].abstain]
+    required = {identity: set(label.required_source_refs) for identity, label in labels.items()}
+    executed = [result for result in results if result["run_status"] != "not_executed"]
+    executed_rows = [row for row in rows if row.get("status") != "not_executed"]
+    return {
+        "classification": {
+            "matching": sum(result["checks"]["classification"] for result in results),
+            "expected": len(results),
+        },
+        "correct_refusals": {
+            "matching": sum(result["correct"] for result in expected_refusals),
+            "expected": len(expected_refusals),
+        },
+        "unexpected_refusals": {
+            "observed": sum(result["explicit_abstention"] for result in expected_diagnoses),
+            "expected_diagnoses": len(expected_diagnoses),
+        },
+        "required_sources": {
+            "matched": sum(
+                len(required[result["case_id"]].intersection(result["cited_source_refs"]))
+                for result in results
+            ),
+            "expected": sum(len(sources) for sources in required.values()),
+        },
+        "not_executed": len(results) - len(executed),
+        "case_latency": _latency_distribution(
+            [result["latency_ms"] for result in executed if result["latency_ms"] is not None]
+        ),
+        "node_latency": {
+            node: _latency_distribution(
+                [
+                    observation["latency_ms"]
+                    for row in executed_rows
+                    for observation in _objects(row.get("executions"))
+                    if observation.get("node") == node and _finite(observation.get("latency_ms"))
+                ]
+            )
+            for node in PRE_REVIEW_NODES
+        },
+    }
+
+
+def read_report_send_declaration(
+    inputs: WorkflowInputBundle, report: dict[str, Any], run_path: Path
+) -> VerifiedSendDeclaration | None:
+    if "send_declaration_sha256" not in report:
+        return None
+    digest = report["send_declaration_sha256"]
+    if not isinstance(digest, str):
+        raise ValueError("invalid workflow send declaration digest")
+    return load_send_declaration(
+        run_path.parent / SEND_DECLARATION_FILENAME, inputs, expected_sha256=digest
+    )
+
+
 def score_run(
-    inputs: WorkflowInputBundle, labels: WorkflowLabelBundle, report: dict[str, Any]
+    inputs: WorkflowInputBundle,
+    labels: WorkflowLabelBundle,
+    report: dict[str, Any],
+    *,
+    send_declaration: VerifiedSendDeclaration | None = None,
+    allow_unverified_send_declaration: bool = False,
 ) -> dict[str, Any]:
     """Score every source case; incompatible identities are errors, never warnings."""
     labels.verify_inputs(inputs)
-    if report.get("schema_version") != "openvigil.workflow-eval-run.v1" or report.get(
-        "mode"
-    ) not in {"software", "provider"}:
-        raise ValueError("unsupported workflow run report")
-    if report.get("input_bundle_sha256") != inputs.input_bundle_sha256:
-        raise ValueError("report input bundle SHA-256 mismatch")
-    rows = _objects(report.get("cases"))
-    if (
-        len(rows) != len(inputs.cases)
-        or len({row.get("case_id") for row in rows}) != len(rows)
-        or {row.get("case_id") for row in rows} != {case.case_id for case in inputs.cases}
+    by_id = verify_run_identity(inputs, report)
+    send_digest = report.get("send_declaration_sha256")
+    if (send_declaration is not None and send_declaration.sha256 != send_digest) or (
+        send_digest is not None
+        and send_declaration is None
+        and not allow_unverified_send_declaration
     ):
-        raise ValueError("report must preserve every input case exactly once")
-    by_id = {row["case_id"]: row for row in rows}
+        raise ValueError("scoring requires the report's verified send declaration")
+    send_verified = send_declaration is not None if send_digest is not None else None
+    rows = list(by_id.values())
     by_label = {label.case_id: label for label in labels.cases}
+    results = []
     for case in inputs.cases:
-        row = by_id[case.case_id]
-        if (
-            row.get("input_sha256") != canonical_sha256(case)
-            or row.get("source_snapshot_sha256") != case.source.source_snapshot_sha256
-            or _time(row.get("as_of")) != case.as_of
-        ):
-            raise ValueError("report input case SHA-256 or snapshot binding mismatch")
-        if row.get("status") not in {"succeeded", "failed", "not_executed"}:
-            raise ValueError("invalid workflow case status")
-    results = [
-        _case_score(case, by_label[case.case_id], by_id[case.case_id], report["mode"])
-        for case in inputs.cases
-    ]
-    started, completed = _time(report.get("started_at")), _time(report.get("completed_at"))
+        documents: frozenset[str] | None = frozenset() if send_verified is False else None
+        if send_declaration is not None:
+            documents = send_declaration.document_ids_by_case[case.case_id]
+        results.append(
+            _case_score(
+                case,
+                by_label[case.case_id],
+                by_id[case.case_id],
+                report["mode"],
+                send_document_ids=documents,
+                send_declaration_verified=send_verified,
+            )
+        )
+    started = parse_aware_time(report.get("started_at"))
+    completed = parse_aware_time(report.get("completed_at"))
     timing = started is not None and completed is not None and completed >= started
-    cost = _cost_audit(
-        report.get("budget"),
-        report["mode"],
-        sum(len(_objects(row.get("provider_calls"))) for row in rows),
+    budget = report.get("budget")
+    with localcontext(prec=LEDGER_PRECISION):
+        cost = _cost_audit(
+            budget,
+            report["mode"],
+            sum(len(_objects(row.get("provider_calls"))) for row in rows),
+        )
+    attribution, case_costs = audit_case_costs(
+        budget, report["mode"], [by_id[case.case_id] for case in inputs.cases]
     )
+    cost["case_attribution"] = attribution
+    if attribution == "invalid_receipt_attribution":
+        cost.update(complete=False, status=attribution, total_cost=None)
+    for result in results:
+        result["cost"] = case_costs.get(result["case_id"])
     execution_complete = not report.get("run_error_code") and not report.get("setup_error_code")
     passed = (
         all(row["correct"] for row in results)
@@ -493,6 +555,16 @@ def score_run(
         "input_bundle_sha256": inputs.input_bundle_sha256,
         "labels_sha256": canonical_sha256(labels),
         "mode": report["mode"],
+        **(
+            {
+                "send_declaration": {
+                    "sha256": send_digest,
+                    "status": "verified" if send_verified else "unverified",
+                }
+            }
+            if send_digest is not None
+            else {}
+        ),
         "cases": results,
         "summary": {
             "passed": passed,
@@ -502,6 +574,7 @@ def score_run(
             "execution_complete": execution_complete,
             "timing_complete": timing and all(row["checks"]["latency_complete"] for row in results),
             "cost": cost,
+            "quality": _quality_summary(results, by_label, rows),
         },
         "validation_status": (
             "SOFTWARE_VERIFIED" if report["mode"] == "software" else "DECLARED_LABEL_CHECKS_PASSED"
@@ -513,6 +586,7 @@ def score_run(
             "field_acceptance": "UNVERIFIED",
             "semantic_entailment": "UNVERIFIED",
             "source_authenticity": "UNVERIFIED",
+            "knowledge_scope": "frozen_source_identity_and_exact_marker_checks",
             "prohibited_suggestions": "production_guards_and_declared_lexical_labels_only",
             "billing_guarantee": False,
         },

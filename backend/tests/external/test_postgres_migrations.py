@@ -10,7 +10,7 @@ import sys
 import tracemalloc
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
-from json import loads
+from json import dumps, loads
 from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
@@ -40,9 +40,14 @@ from windops_backend.models import (
     BenchmarkQualityArtifact,
     BenchmarkQualityReport,
     BenchmarkReplayRun,
+    IngestReceipt,
+    IngestSource,
     PlatformConfigurationRevision,
     PlatformConfigurationSecurityAudit,
 )
+from windops_backend.operations.workflow_eval_contracts import WorkflowFacts, canonical_sha256
+from windops_backend.operations.workflow_eval_database import OwnedEvaluationDatabase
+from windops_backend.operations.workflow_eval_inputs import import_case, load_input_bundle
 from windops_backend.services import operational_views
 from windops_backend.services.operational_views import (
     DIAGNOSIS_EVIDENCE_PER_MISSION_LIMIT,
@@ -57,7 +62,7 @@ from windops_backend.services.operational_views import (
 
 DELEGATION_SECRET = "external-production-gateway-secret-with-at-least-forty-eight-characters"
 
-HEAD_REVISION = "0033_knowledge_numeric_review"
+HEAD_REVISION = "0035_alarm_unassigned_rule"
 PREVIOUS_SUPPORTED_REVISION = "0015_alarm_command_state"
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 _DATABASE_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
@@ -591,10 +596,106 @@ async def test_empty_database_upgrade_has_production_extensions_and_indexes(
         await engine.dispose()
 
 
+@pytest.mark.parametrize("existing_state", [None, "changed_source", "receipt"])
+@pytest.mark.asyncio
+async def test_owned_workflow_evaluation_normalizes_only_the_unused_migration_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_state: str | None
+) -> None:
+    if existing_state is not None:
+        actual_migrate = OwnedEvaluationDatabase._migrate
+
+        async def migrate_with_existing_state(database: OwnedEvaluationDatabase) -> None:
+            await actual_migrate(database)
+            engine = create_async_engine(database.url)
+            try:
+                async with engine.begin() as connection:
+                    if existing_state == "changed_source":
+                        await connection.execute(
+                            IngestSource.__table__.update()
+                            .where(IngestSource.id == "scada-default")
+                            .values(display_name="Configured SCADA source")
+                        )
+                    else:
+                        await connection.execute(
+                            IngestReceipt.__table__.insert().values(
+                                source_event_id="synthetic-existing-event",
+                                source_id="scada-default",
+                                payload_hash="a" * 64,
+                                disposition="accepted",
+                            )
+                        )
+            finally:
+                await engine.dispose()
+
+        monkeypatch.setattr(OwnedEvaluationDatabase, "_migrate", migrate_with_existing_state)
+
+    root = BACKEND_ROOT / "tests" / "fixtures" / "workflow-eval"
+    case = load_input_bundle(root / "matrix-inputs.json").cases[0]
+    raw_facts = case.facts.model_dump()
+    raw_facts["ingest_sources"][0]["id"] = "scada-default"
+    for receipt in raw_facts["receipts"]:
+        receipt["source_id"] = "scada-default"
+    facts = WorkflowFacts.model_validate(raw_facts)
+    case = case.model_copy(
+        update={
+            "facts": facts,
+            "source": case.source.model_copy(
+                update={"source_snapshot_sha256": canonical_sha256(facts)}
+            ),
+        }
+    )
+
+    database = OwnedEvaluationDatabase(tmp_path, admin_url=_render_url(_database_url()))
+    try:
+        engine = await database.open()
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session, session.begin():
+            assert database.evidence()["migration_default_source_removed"] is (
+                existing_state is None
+            )
+            source = await session.get(IngestSource, "scada-default")
+            if existing_state is None:
+                assert source is None
+                imported = await import_case(session, case, root)
+                assert imported.mission_id
+                source = await session.get(IngestSource, "scada-default")
+                assert source is not None
+                assert source.display_name == facts.ingest_sources[0].display_name
+                assert source.status == "snapshot_imported" and not source.enabled
+            else:
+                assert source is not None
+                with pytest.raises(ValueError, match="empty business database"):
+                    await import_case(session, case, root)
+                if existing_state == "changed_source":
+                    assert source.display_name == "Configured SCADA source"
+                else:
+                    assert await session.get(IngestReceipt, "synthetic-existing-event") is not None
+    finally:
+        await database.close()
+    assert database.evidence()["cleanup_passed"] is True
+
+
 @pytest.mark.asyncio
 async def test_schema_contract_alignment_backfills_and_matches_orm(
     migration_database_urls: tuple[str, str],
 ) -> None:
+    def migrated_digest(report_id: str, artifact_digest: str, attempt: int) -> str:
+        source = dumps(
+            ["openvigil-0027-legacy-quality-artifact", report_id, artifact_digest, attempt]
+        )
+        return hashlib.sha256(source.encode()).hexdigest()
+
+    shared_prefix = "p" * 57
+    shared_digest = "4" * 64
+    reserved_digest = migrated_digest(f"{shared_prefix}-c", shared_digest, 0)
+    legacy_reports = [
+        ("care-v6-migration-quality", "v1", "2" * 64),
+        (f"{shared_prefix}-c", "v4", shared_digest),
+        (f"{shared_prefix}-b", "v3", "5" * 64),
+        ("z-digest-only", "v5", shared_digest),
+        ("reserved-digest", "v6", reserved_digest),
+        (f"{shared_prefix}-a", "v2", shared_digest),
+    ]
     _, database_url = migration_database_urls
     _run_alembic(database_url, "upgrade", "0025_benchmark_event_score_scope")
     engine = create_async_engine(database_url, pool_pre_ping=True)
@@ -648,19 +749,25 @@ async def test_schema_contract_alignment_backfills_and_matches_orm(
                     "INSERT INTO benchmark_quality_reports "
                     "(id, event_id, quality_rule_version, feature_set_version, status, "
                     "artifact_uri, artifact_sha256, mask_uri, mask_sha256, summary) VALUES "
-                    "('care-v6-migration-quality', 'care-v6-migration-event', "
-                    "'care-v6-quality-rules-v1', 'care-v6-avg-feature-set-v1', 'completed', "
+                    "(:report_id, 'care-v6-migration-event', "
+                    ":rules, 'care-v6-avg-feature-set-v1', 'completed', "
                     "'file:///legacy-report.json', :artifact_sha, 'file:///legacy-mask.json', "
                     ":mask_sha, CAST(:summary AS jsonb))"
                 ),
-                {
-                    "artifact_sha": "2" * 64,
-                    "mask_sha": "3" * 64,
-                    "summary": '{"row_count":10,"mask_count":0}',
-                },
+                [
+                    {
+                        "report_id": report_id,
+                        "rules": f"care-v6-quality-rules-{rules}",
+                        "artifact_sha": raw_sha,
+                        "mask_sha": "3" * 64,
+                        "summary": '{"row_count":10,"mask_count":0}',
+                    }
+                    for report_id, rules, raw_sha in legacy_reports
+                ],
             )
 
-        _run_alembic(database_url, "upgrade", "head")
+        migration = _run_alembic(database_url, "upgrade", "head", check=False)
+        assert migration.returncode == 0, migration.stderr
         assert HEAD_REVISION in _run_alembic(database_url, "current").stdout
         async with engine.connect() as connection:
             backfilled_at = await connection.scalar(
@@ -716,6 +823,53 @@ async def test_schema_contract_alignment_backfills_and_matches_orm(
                 "2" * 64,
                 "3" * 64,
                 "migration:0027_quality_artifact_stages",
+            )
+            artifacts = (
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT report.id AS report_id, artifact.id AS artifact_id, "
+                            "artifact.identity_sha256, report.artifact_sha256 AS original_digest, "
+                            "(artifact.artifact_uri, artifact.artifact_sha256, artifact.mask_uri, "
+                            "artifact.mask_sha256, artifact.summary, artifact.created_at) = "
+                            "(report.artifact_uri, report.artifact_sha256, report.mask_uri, "
+                            "report.mask_sha256, report.summary, report.created_at) "
+                            "AS source_preserved "
+                            "FROM benchmark_quality_reports AS report "
+                            "JOIN benchmark_quality_artifacts AS artifact "
+                            "ON artifact.quality_report_id = report.id "
+                            "WHERE report.event_id = 'care-v6-migration-event'"
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            by_report = {row["report_id"]: row for row in artifacts}
+            assert len(artifacts) == len(legacy_reports)
+            assert {key: row["original_digest"] for key, row in by_report.items()} == {
+                report_id: raw_sha for report_id, _, raw_sha in legacy_reports
+            }
+            assert all(row["source_preserved"] for row in artifacts)
+            assert len({row["artifact_id"] for row in artifacts}) == len(artifacts)
+            assert len({row["identity_sha256"] for row in artifacts}) == len(artifacts)
+            assert (
+                by_report["care-v6-migration-quality"]["artifact_id"]
+                == "legacy-care-v6-migration-quality"
+            )
+            assert by_report["care-v6-migration-quality"]["identity_sha256"] == "2" * 64
+            assert by_report[f"{shared_prefix}-a"]["artifact_id"] == f"legacy-{shared_prefix}"
+            assert by_report[f"{shared_prefix}-a"]["identity_sha256"] == shared_digest
+            assert by_report[f"{shared_prefix}-b"]["artifact_id"].startswith("legacy2-")
+            assert by_report[f"{shared_prefix}-b"]["identity_sha256"] == "5" * 64
+            assert by_report[f"{shared_prefix}-c"]["artifact_id"].startswith("legacy2-")
+            assert by_report[f"{shared_prefix}-c"]["identity_sha256"] == migrated_digest(
+                f"{shared_prefix}-c", shared_digest, 1
+            )
+            assert by_report["reserved-digest"]["identity_sha256"] == reserved_digest
+            assert by_report["z-digest-only"]["artifact_id"] == "legacy-z-digest-only"
+            assert by_report["z-digest-only"]["identity_sha256"] == migrated_digest(
+                "z-digest-only", shared_digest, 0
             )
 
             index_definitions = dict(

@@ -245,14 +245,19 @@ class _WindowsJob:
     def pids(self) -> tuple[int, ...]:
         if self.handle is None:
             return ()
-        result = _JobPids()
-        if not self.api.QueryInformationJobObject(
-            self.handle, 3, ctypes.byref(result), ctypes.sizeof(result), None
-        ):
-            raise ProcessControlError("JOB_MEMBERS_UNAVAILABLE")
-        if result.assigned > MAX_MEMBERS or result.count != result.assigned:
-            raise ProcessControlError("JOB_MEMBER_BOUND_EXCEEDED")
-        return tuple(int(result.pids[index]) for index in range(result.count))
+        # An incomplete list within the fixed buffer can be transient during exit.
+        # Only a complete snapshot can establish membership or an empty Job.
+        for _ in range(2):
+            result = _JobPids()
+            if not self.api.QueryInformationJobObject(
+                self.handle, 3, ctypes.byref(result), ctypes.sizeof(result), None
+            ):
+                raise ProcessControlError("JOB_MEMBERS_UNAVAILABLE")
+            if max(result.assigned, result.count) > MAX_MEMBERS:
+                raise ProcessControlError("JOB_MEMBER_BOUND_EXCEEDED")
+            if result.count == result.assigned:
+                return tuple(int(result.pids[index]) for index in range(result.count))
+        raise ProcessControlError("JOB_MEMBER_BOUND_EXCEEDED")
 
     def terminate(self) -> None:
         if self.handle is not None and not self.api.TerminateJobObject(self.handle, 137):

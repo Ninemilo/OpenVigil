@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -29,7 +29,8 @@ import { canCompleteFeaturedWorkOrder } from "@/lib/demo-workflow";
 import { overlayClientWorkOrders } from "@/lib/client-workflow-overlays";
 import { useDemoWorkflow } from "@/lib/use-demo-workflow";
 import { cn } from "@/lib/utils";
-import { apiGet } from "@/lib/api-client";
+import { apiGet, auditedReadRetry } from "@/lib/api-client";
+import { readFieldWorkOrderLedger } from "@/lib/field-evidence-command";
 import { deriveQueryViewState, latestValidTimestamp, queryRuntimeHealth } from "@/lib/query-state";
 import { WorkOrderDrawer } from "./work-order-drawer";
 import {
@@ -52,8 +53,8 @@ import {
 } from "./work-order-support";
 
 export function WorkOrderPage({ runtimeMode }: { runtimeMode: "demo" | "production" }) {
-  const { can } = useOpenVigilIdentity();
-  const canCompleteProductionTask = runtimeMode === "demo" || can("work_order.task.complete");
+  const { can, session } = useOpenVigilIdentity();
+  const productionSubject = can("work_order.task.complete") ? (session?.subject ?? null) : null;
   const workflow = useDemoWorkflow();
   const [status, setStatus] = useState<WorkOrderStatusFilter>("all");
   const [priority, setPriority] = useState<"all" | WorkOrderPriority>("all");
@@ -64,11 +65,17 @@ export function WorkOrderPage({ runtimeMode }: { runtimeMode: "demo" | "producti
   const workOrderQuery = useQuery({
     queryKey: ["work-orders", workflow.serverRevision, runtimeMode],
     queryFn: ({ signal }) =>
-      apiGet<{ readonly data: readonly WorkOrder[] }>("/api/work-orders", signal),
+      runtimeMode === "production"
+        ? readFieldWorkOrderLedger(signal)
+        : apiGet<{ readonly data: readonly WorkOrder[] }>("/api/work-orders", signal),
     initialData: runtimeMode === "demo" ? { data: workOrders } : undefined,
-    retry: false,
+    ...(runtimeMode === "production" ? auditedReadRetry : { retry: false }),
     staleTime: 60_000,
   });
+  const { refetch } = workOrderQuery;
+  const refreshAfterCompletion = useCallback(async () => {
+    await refetch({ throwOnError: true });
+  }, [refetch]);
   const workOrderState = deriveQueryViewState({
     data: workOrderQuery.data?.data,
     dataUpdatedAt: workOrderQuery.dataUpdatedAt,
@@ -483,11 +490,9 @@ export function WorkOrderPage({ runtimeMode }: { runtimeMode: "demo" | "producti
                   actor: "林工",
                 });
               }}
-              onProductionTaskCompleted={async () => {
-                await workOrderQuery.refetch();
-              }}
+              onProductionTaskCompleted={refreshAfterCompletion}
               canComplete={canCompleteFeaturedWorkOrder(workflow)}
-              canCompleteProductionTask={canCompleteProductionTask}
+              productionSubject={productionSubject}
             />
           ) : null}
         </>

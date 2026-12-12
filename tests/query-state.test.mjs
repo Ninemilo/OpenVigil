@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { auditedReadRetry, OpenVigilApiError } from "../lib/api-client.ts";
 import {
   deriveQueryViewState,
   latestValidTimestamp,
@@ -9,6 +10,26 @@ import {
 } from "../lib/query-state.ts";
 
 const NOW = Date.parse("2026-09-04T08:00:00Z");
+
+test("a read-admission retry allows one delayed second attempt for audited reads only", () => {
+  assert.equal(auditedReadRetry.retryDelay, 1_000);
+  for (const code of ["READ_AUDIT_UNAVAILABLE", "READ_AUDIT_BACKPRESSURE"]) {
+    const error = new OpenVigilApiError(503, code, "Read admission failed");
+    assert.equal(auditedReadRetry.retry(0, error), true);
+    assert.equal(auditedReadRetry.retry(1, error), false);
+  }
+  for (const [status, code] of [
+    [401, "UNAUTHENTICATED"],
+    [403, "FORBIDDEN"],
+    [404, "NOT_FOUND"],
+    [429, "READ_AUDIT_BACKPRESSURE"],
+    [503, "BACKEND_TIMEOUT"],
+    [503, "BACKEND_UNAVAILABLE"],
+  ]) {
+    assert.equal(auditedReadRetry.retry(0, new OpenVigilApiError(status, code, code)), false);
+  }
+  assert.equal(auditedReadRetry.retry(0, new Error("READ_AUDIT_UNAVAILABLE")), false);
+});
 
 test("latest authoritative timestamp ignores invalid and missing values", () => {
   assert.equal(

@@ -135,18 +135,18 @@ async def graph_summary(
 async def entity_subgraph(
     entity_id: str,
     depth: int = Query(default=2, ge=1, le=4),
+    include_summary: bool = Query(default=False, alias="includeSummary"),
     store: KnowledgeGraphStore = Depends(get_graph_store),
     principal: Principal = Depends(require_knowledge_graph_read_access),
     policy: GraphAccessPolicy = Depends(get_graph_read_policy),
 ) -> dict[str, Any]:
-    graph = await _available(
-        KnowledgeGraphService(store).subgraph(
-            entity_id,
-            depth=depth,
-            policy=policy,
-        )
-    )
-    return {"data": graph.as_dict(), "meta": _meta(store)}
+    service = KnowledgeGraphService(store)
+    graph = await _available(service.subgraph(entity_id, depth=depth, policy=policy))
+    data = graph.as_dict()
+    if include_summary:
+        summary = await _available(service.summary(policy))
+        data = {"summary": summary.as_dict(), "graph": data}
+    return {"data": data, "meta": _meta(store)}
 
 
 @router.get("/search")

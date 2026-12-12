@@ -2,10 +2,11 @@ from datetime import UTC, datetime
 
 from fastapi import FastAPI
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from windops_backend.enums import AlarmSeverity
-from windops_backend.models import Alarm, CommandReceipt, IngestReceipt, Mission
+from windops_backend.models import Alarm, CommandReceipt, IngestReceipt, Mission, WorkOrderTask
+from windops_backend.services.idempotency import canonical_request_hash
 
 
 async def _seed_unassigned_alarm(app: FastAPI, alarm_id: str = "ALARM-GEARBOX-001") -> str:
@@ -190,6 +191,7 @@ async def test_mission_create_is_authorized_durable_and_idempotent(
         field_headers = {
             "X-WindOps-Test-Principal": "technician-42",
             "X-WindOps-Test-Role": "field_technician",
+            "X-WindOps-Test-Turbine-Ids": "WT-023",
             "Idempotency-Key": f"generic-field-task-{index:03d}",
         }
         if index == 1:
@@ -207,14 +209,23 @@ async def test_mission_create_is_authorized_durable_and_idempotent(
                 },
             )
             assert forbidden.status_code == 403
+        payload_upload = {
+            "file_name": f"gearbox-field-evidence-{index}.json",
+            "content_type": "application/json",
+            "artifact_sha256": artifact_sha256,
+        }
+        if index == 1:
+            stale = await client.post(
+                f"{task_path}/artifacts/presign",
+                json={**payload_upload, "expected_schema_version": "obsolete-v0"},
+                headers={**field_headers, "Idempotency-Key": "generic-stale-upload"},
+            )
+            assert stale.status_code == 409
+            assert stale.json()["error"]["code"] == "WORK_ORDER_TASK_SCHEMA_CHANGED"
+        if index > 1:
+            payload_upload["expected_schema_version"] = task["schema_version"]
         presigned = await client.post(
-            f"{task_path}/artifacts/presign",
-            json={
-                "file_name": f"gearbox-field-evidence-{index}.json",
-                "content_type": "application/json",
-                "artifact_sha256": artifact_sha256,
-            },
-            headers=field_headers,
+            f"{task_path}/artifacts/presign", json=payload_upload, headers=field_headers
         )
         assert presigned.status_code == 200
         upload = presigned.json()
@@ -224,20 +235,98 @@ async def test_mission_create_is_authorized_durable_and_idempotent(
         assert upload["upload_url"].startswith("memory://upload/")
         assert upload["required_headers"] == {"content-type": "application/json"}
         assert upload["schema_version"] == task["schema_version"]
+        if index == 1:
+            grant_replay = await client.post(
+                f"{task_path}/artifacts/presign", json=payload_upload, headers=field_headers
+            )
+            assert grant_replay.status_code == 200
+            assert grant_replay.headers["Idempotency-Replayed"] == "true"
+            assert grant_replay.json() == upload
+        if index == 2:
+            task_update = update(WorkOrderTask).where(WorkOrderTask.id == task["task_id"])
+            async with app.state.session_factory() as session, session.begin():
+                await session.execute(task_update.values(schema_version="updated-v2"))
+            stale_grant_replay = await client.post(
+                f"{task_path}/artifacts/presign", json=payload_upload, headers=field_headers
+            )
+            assert stale_grant_replay.status_code == 409
+            assert stale_grant_replay.json()["error"]["code"] == "WORK_ORDER_TASK_SCHEMA_CHANGED"
+            async with app.state.session_factory() as session, session.begin():
+                await session.execute(task_update.values(schema_version=task["schema_version"]))
 
+        payload_complete = {
+            "result": f"Generic governed task {index} completed.",
+            "artifact_uri": upload["artifact_uri"],
+            "artifact_sha256": artifact_sha256,
+            "measurement": measurements[index - 1],
+        }
+        if index == 1:
+            stale = await client.post(
+                f"{task_path}/complete",
+                json={**payload_complete, "expected_schema_version": "obsolete-v0"},
+                headers={**field_headers, "Idempotency-Key": "generic-stale-complete"},
+            )
+            assert stale.status_code == 409
+            assert stale.json()["error"]["code"] == "WORK_ORDER_TASK_SCHEMA_CHANGED"
+        if index > 1:
+            payload_complete["expected_schema_version"] = task["schema_version"]
         completion = await client.post(
-            f"{task_path}/complete",
-            json={
-                "result": f"Generic governed task {index} completed.",
-                "artifact_uri": upload["artifact_uri"],
-                "artifact_sha256": artifact_sha256,
-                "measurement": measurements[index - 1],
-            },
-            headers=field_headers,
+            f"{task_path}/complete", json=payload_complete, headers=field_headers
         )
         assert completion.status_code == 200
-        assert completion.json()["workflow_finalized"] is (index == 3)
+        completed = completion.json()
+        assert completed["workflow_finalized"] is (index == 3)
+        assert completed["already_completed"] is False
+        assert completed["work_order_id"] == work_order_id
+        assert completed["task_id"] == task["task_id"]
+        assert completed["schema_version"] == task["schema_version"]
+        assert completed["evidence"]["artifact_sha256"] == artifact_sha256
+        assert completed["evidence"]["artifact_uri"] == upload["artifact_uri"]
+        assert completed["evidence"]["verified_by"] == "technician-42"
         if index == 1:
+            revoked_headers = {**field_headers, "X-WindOps-Test-Turbine-Ids": "WT-999"}
+            revoked_upload = await client.post(
+                f"{task_path}/artifacts/presign", json=payload_upload, headers=revoked_headers
+            )
+            revoked_completion = await client.post(
+                f"{task_path}/complete", json=payload_complete, headers=revoked_headers
+            )
+            assert (revoked_upload.status_code, revoked_completion.status_code) == (404, 404)
+            closed_grant_replay = await client.post(
+                f"{task_path}/artifacts/presign", json=payload_upload, headers=field_headers
+            )
+            assert closed_grant_replay.status_code == 422
+            assert closed_grant_replay.json()["error"]["code"] == "INVALID_TRANSITION"
+            assert "upload_url" not in closed_grant_replay.json()
+            async with app.state.session_factory() as session, session.begin():
+                legacy_receipt = await session.scalar(
+                    select(CommandReceipt).where(
+                        CommandReceipt.idempotency_key == field_headers["Idempotency-Key"],
+                        CommandReceipt.command_type == "work-order.task.complete.v1",
+                    )
+                )
+                assert legacy_receipt is not None
+                assert legacy_receipt.request_hash == canonical_request_hash(
+                    {**payload_complete, "completed_by": "technician-42"}
+                )
+                legacy_receipt.response_body = {
+                    key: value
+                    for key, value in legacy_receipt.response_body.items()
+                    if key not in {"schema_version", "work_order_id"}
+                }
+            replay = await client.post(
+                f"{task_path}/complete", json=payload_complete, headers=field_headers
+            )
+            assert replay.headers["Idempotency-Replayed"] == "true"
+            assert replay.json() == completed
+            unrelated = await client.post(
+                f"{task_path}/complete",
+                json=payload_complete,
+                headers={**field_headers, "Idempotency-Key": "generic-separate-submit"},
+            )
+            assert unrelated.status_code == 200
+            assert unrelated.json()["already_completed"] is True
+            assert "evidence" not in unrelated.json()
             replacement = await client.post(
                 f"{task_path}/artifacts/presign",
                 json={
@@ -265,6 +354,19 @@ async def test_mission_create_is_authorized_durable_and_idempotent(
         mission_count = await session.scalar(
             select(func.count()).select_from(Mission).where(Mission.alarm_id == alarm_id)
         )
+        field_replays = dict(
+            (
+                await session.execute(
+                    select(CommandReceipt.command_type, CommandReceipt.replay_count).where(
+                        CommandReceipt.idempotency_key == "generic-field-task-001"
+                    )
+                )
+            ).all()
+        )
+    assert field_replays == {
+        "work-order.task.complete.v1": 1,
+        "work-order.task-artifact.presign.v1": 1,
+    }
     assert receipt_count == 1
     assert mission_count == 1
 

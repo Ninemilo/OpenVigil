@@ -10,7 +10,6 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from scripts.document_review_evidence import document_numeric_review_evidence
 from windops_backend.config import Settings
 from windops_backend.document_parse_contract import PARSE_CONTRACT
 from windops_backend.document_parse_identity import DOCUMENT_PARSER_VERSIONS, parser_code_identity
@@ -30,6 +29,11 @@ from windops_backend.services.knowledge_contracts import (
     KNOWLEDGE_DOCUMENT_PARSE_REQUESTED,
 )
 from windops_backend.storage import OutboxEvent
+
+if __package__:
+    from .document_review_evidence import document_numeric_review_evidence
+else:
+    from document_review_evidence import document_numeric_review_evidence
 
 
 def verify_worker_health_evidence(browser: dict[str, Any]) -> dict[str, Any]:

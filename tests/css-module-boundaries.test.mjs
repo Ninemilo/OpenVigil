@@ -35,6 +35,6 @@ test("the global stylesheet preserves import order and the reviewed rule stream"
   // Includes the guide entry's desktop and mobile top-bar rules.
   assert.equal(
     createHash("sha256").update(ruleStream).digest("hex"),
-    "c1f5174a355cda509f9985e5e67335a79b4457cb3c65ab564f4f7b586efc0605",
+    "acd90014932c62593e698c26c3b4548fd5444737c1cded27b3b2983dfda02cb0",
   );
 });

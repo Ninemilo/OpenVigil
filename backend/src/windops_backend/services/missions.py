@@ -18,6 +18,7 @@ from windops_backend.outbox_commands import (
     enqueue_mission_analysis,
 )
 from windops_backend.schemas import MissionCreateRequest
+from windops_backend.services.alarm_grouping import resolve_grouped_alarm
 from windops_backend.services.events import append_domain_event
 
 CREATE_MISSION_COMMAND = "mission.create.v1"
@@ -79,6 +80,17 @@ async def create_mission(
         raise DomainError("Idempotency-Key must contain between 8 and 128 characters")
     payload_hash = _request_hash(payload)
     target = payload.alarm_id
+    alarm = await session.scalar(select(Alarm).where(Alarm.id == target).with_for_update())
+    if alarm is None:
+        raise NotFoundError(f"alarm {target} was not found")
+    primary = await resolve_grouped_alarm(session, alarm)
+    if primary is None:
+        raise DomainError("a late unassigned observation does not open a mission")
+    if primary.id != alarm.id:
+        alarm = await session.scalar(select(Alarm).where(Alarm.id == primary.id).with_for_update())
+        if alarm is None:
+            raise NotFoundError(f"alarm {target} was not found")
+
     replay = await _replay_receipt(
         session,
         idempotency_key=normalized_key,
@@ -89,11 +101,6 @@ async def create_mission(
     if replay is not None:
         return replay, True
 
-    alarm = await session.scalar(
-        select(Alarm).where(Alarm.id == payload.alarm_id).with_for_update()
-    )
-    if alarm is None:
-        raise NotFoundError(f"alarm {payload.alarm_id} was not found")
     turbine = await session.get(Turbine, alarm.turbine_id)
     if turbine is None:  # pragma: no cover - protected by the database foreign key
         raise NotFoundError(f"turbine {alarm.turbine_id} was not found")

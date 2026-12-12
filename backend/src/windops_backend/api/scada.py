@@ -92,6 +92,7 @@ async def ingest_scada(
         payload.samples,
         source_id=payload.source_id,
         policy=policy,
+        grouping_rules=settings.alarm_grouping_rules,
     )
     mission_ids = list({item.mission_id for item in results if item.mission_id is not None})
     event_ids = await pending_events_for_missions(session, mission_ids)
