@@ -38,6 +38,7 @@ test("button glass material renders all eight states without losing accessibilit
       const edge = getComputedStyle(element, "::before");
       return {
         backdropFilter: style.backdropFilter,
+        fill: style.backgroundImage,
         sheen: edge.backgroundImage,
         edgeWidth: edge.borderTopWidth,
         shadow: style.boxShadow,
@@ -45,6 +46,7 @@ test("button glass material renders all eight states without losing accessibilit
     });
     expect(material.backdropFilter).toContain("blur(12px)");
     expect(material.sheen).toContain("linear-gradient");
+    expect(material.fill).toBe("linear-gradient(rgb(253, 224, 71), rgb(250, 204, 21))");
     expect(material.edgeWidth).toBe("1px");
     expect(material.shadow).not.toBe("none");
 
@@ -101,19 +103,26 @@ test("button glass material renders all eight states without losing accessibilit
         { name: "prefers-reduced-transparency", value: "reduce" },
       ],
     });
-    await expect(defaultButton).toHaveCSS("backdrop-filter", "none");
-    await expect(defaultButton, "reduced transparency keeps an opaque primary fallback").toHaveCSS(
-      "background-color",
-      "rgb(250, 204, 21)",
-    );
-    await expect(defaultButton).toHaveCSS("background-image", "none");
+    await expect(defaultButton).toHaveCSS("backdrop-filter", material.backdropFilter);
+    await expect(defaultButton).toHaveCSS("background-image", material.fill);
+    await expect(defaultButton).toHaveCSS("box-shadow", material.shadow);
     await expect(defaultButton).toHaveCSS("color", "rgb(16, 19, 34)");
+    await expect(defaultButton).toHaveCSS("transition-duration", "0s");
+    expect(
+      await defaultButton.evaluate((element) => getComputedStyle(element, "::before").display),
+    ).not.toBe("none");
+
+    await client.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "forced-colors", value: "active" }],
+    });
+    await expect(defaultButton).toHaveCSS("backdrop-filter", "none");
+    await expect(defaultButton).toHaveCSS("box-shadow", "none");
   } finally {
     await context.close();
   }
 });
 
-test("shared and native product buttons inherit the glass material in both themes", async ({
+test("workspace surfaces and buttons keep their glass material across system transparency preferences", async ({
   browser,
 }, testInfo) => {
   const context = await browser.newContext({
@@ -125,18 +134,44 @@ test("shared and native product buttons inherit the glass material in both theme
   const client = await context.newCDPSession(page);
 
   try {
-    await client.send("Emulation.setEmulatedMedia", {
-      features: [
-        { name: "prefers-reduced-motion", value: "reduce" },
-        { name: "prefers-reduced-transparency", value: "no-preference" },
-      ],
-    });
+    const setTransparency = (value: "reduce" | "no-preference") =>
+      client.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-reduced-motion", value: "reduce" },
+          { name: "prefers-reduced-transparency", value },
+        ],
+      });
     await page.goto("/");
 
     for (const theme of ["light", "dark"] as const) {
+      await setTransparency("no-preference");
       await page.evaluate((nextTheme) => localStorage.setItem("openvigil-theme", nextTheme), theme);
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+
+      const surfaces = page.locator(".sidebar, .topbar, .metric-card");
+      const readSurfaces = () =>
+        surfaces.evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const style = getComputedStyle(node);
+            return {
+              blur: style.backdropFilter,
+              fill: style.backgroundImage,
+              shadow: style.boxShadow,
+            };
+          }),
+        );
+      await expect(surfaces).toHaveCount(8);
+      const original = await readSurfaces();
+      for (const surface of original) {
+        expect(surface.blur).toContain("blur(24px)");
+        expect(surface.fill).toContain("rgba(");
+      }
+      await setTransparency("reduce");
+      expect(
+        await page.evaluate(() => matchMedia("(prefers-reduced-transparency: reduce)").matches),
+      ).toBe(true);
+      expect(await readSurfaces(), theme).toEqual(original);
 
       const controls = [
         page.getByRole("button", { name: "生成日报" }),

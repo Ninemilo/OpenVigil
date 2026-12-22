@@ -32,9 +32,10 @@ test("the global stylesheet preserves import order and the reviewed rule stream"
     styleFiles.map((file) => readFile(new URL(`app/styles/${file}`, root), "utf8")),
   );
   const ruleStream = modules.join("").replaceAll(/\s+/g, "");
-  // Includes the liquid glass shell, responsive controls and opaque fallback.
+  assert.doesNotMatch(ruleStream, /prefers-reduced-transparency/);
+  // Includes the default glass shell, responsive controls and forced-colors fallback.
   assert.equal(
     createHash("sha256").update(ruleStream).digest("hex"),
-    "34af2ceae34d212262e2853e3ece9af4150656c65ea4af7815c9156a6b0c660d",
+    "1c4fd0dc099e0e9e9c2c97971535e6fa75c171158c9c776f6d51429033427d88",
   );
 });

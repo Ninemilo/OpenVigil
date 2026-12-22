@@ -104,11 +104,6 @@ test("dashboard full-page visual baselines cover desktop, compact desktop, and m
 }) => {
   for (const viewport of viewportAcceptanceMatrix.filter((item) => item.name !== "tablet-900")) {
     const { context, page } = await demoPage(browser, viewport);
-    // Capture the intended translucent surface regardless of the host OS preference.
-    const client = await page.context().newCDPSession(page);
-    await client.send("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-reduced-transparency", value: "no-preference" }],
-    });
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await expect(page.locator("h1")).toHaveText("运营指挥中心");
     await expect(page.locator(".brand-lockup strong")).toHaveText("OpenVigil");

@@ -22,7 +22,7 @@ test("shared buttons expose a restrained glass material and all eight states", a
     '[data-state="success"]',
     "@media (hover: hover) and (pointer: fine)",
     "@media (prefers-reduced-motion: reduce)",
-    "@media (prefers-reduced-transparency: reduce)",
+    "@media (forced-colors: active)",
   ]) {
     assert.match(styles, new RegExp(marker.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }

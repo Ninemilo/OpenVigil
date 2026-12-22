@@ -184,7 +184,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :where(
+  :is(
     button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
     .button
   ),
@@ -193,36 +193,6 @@
     .button
   )::before {
     transition: none;
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  :where(
-    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
-    .button
-  ) {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  :where(
-    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
-    .button
-  )::before {
-    display: none;
-  }
-
-  .button--primary {
-    background: var(--action-solid);
-  }
-
-  .button--secondary,
-  .button--ghost {
-    background-color: var(--surface);
-  }
-
-  .button--danger {
-    background-color: var(--critical);
   }
 }
 

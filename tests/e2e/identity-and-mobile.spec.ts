@@ -378,11 +378,6 @@ test("P1 incident remains readable at 320/360/390/430 px with long and 200% text
     await expect(page).toHaveURL(`${baseURL}${actionHref}`);
   }
 
-  // Capture the intended translucent surface regardless of the host OS preference.
-  const client = await page.context().newCDPSession(page);
-  await client.send("Emulation.setEmulatedMedia", {
-    features: [{ name: "prefers-reduced-transparency", value: "no-preference" }],
-  });
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto("/");
   await expect(page.locator(".command-strip")).toHaveScreenshot("dashboard-p1-incident-390.png", {
