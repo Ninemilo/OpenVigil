@@ -2,13 +2,16 @@
 
 import {
   ArrowRight,
-  Check,
+  CircleCheck,
+  CircleHelp,
+  Sparkles,
   ChevronDown,
   LoaderCircle,
   LockKeyhole,
   ShieldCheck,
 } from "lucide-react";
 import Image from "next/image";
+import { ThemeControl } from "@/components/layout/theme-control";
 import { BrandLogo } from "@/components/ui/brand-logo";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type MouseEvent } from "react";
@@ -47,6 +50,14 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
 
   return (
     <main className={styles.shell}>
+      <header className={styles.panelHeader}>
+        <ThemeControl showLabel />
+        <span className={styles.environment}>
+          <span />
+          {demo ? "演示环境" : "生产环境"}
+        </span>
+      </header>
+
       <section className={styles.hero} aria-label="OpenVigil 风电智能运维">
         <Image
           className={styles.heroImage}
@@ -59,10 +70,15 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
         />
         <div className={styles.heroBrand}>
           <BrandLogo size={42} />
-          <span>OpenVigil</span>
+          <span>
+            OpenVigil<small>工业智能 · 风电运维</small>
+          </span>
         </div>
         <div className={styles.heroCopy}>
-          <span className={styles.heroLabel}>持续守望 · 有据决策</span>
+          <span className={styles.heroLabel}>
+            <Sparkles size={14} aria-hidden="true" />
+            持续守望 · 有据决策
+          </span>
           <h2>
             看见风场全貌，
             <br />
@@ -83,25 +99,20 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
       </section>
 
       <section className={styles.panel} aria-labelledby="login-title">
-        <header className={styles.panelHeader}>
-          <span className={styles.mobileBrand}>
-            <BrandLogo size={28} /> OpenVigil
-          </span>
-          <span className={styles.environment}>
-            <span />
-            {demo ? "演示环境" : "生产环境"}
-          </span>
-        </header>
-
         <div className={styles.content}>
-          <span className={styles.welcomeIcon}>
-            <BrandLogo size={40} />
-          </span>
+          <div className={styles.identityHeader}>
+            <span className={styles.welcomeIcon}>
+              <BrandLogo size={40} />
+            </span>
+            <span className="status-badge status-badge--info">
+              <span className="status-dot" /> {demo ? "免账号体验" : "统一身份认证"}
+            </span>
+          </div>
           <p className={styles.kicker}>风电智能运维平台</p>
           <h1 id="login-title">欢迎回到 OpenVigil</h1>
           <p className={styles.intro}>
             {demo
-              ? "进入演示工作台，探索从异常发现到运维闭环的完整流程。"
+              ? "进入产品演示工作台，体验华东海上风电场从 SCADA 异常发现到运维工单闭环的完整流程。"
               : "使用已获授权的账号登录，继续你的风场运维工作。"}
           </p>
 
@@ -113,7 +124,7 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
               <strong>{demo ? "产品演示工作区" : "统一身份登录"}</strong>
               <p>{demo ? "演示数据 · 无需账号" : "通过 ChatGPT 验证身份与访问权限"}</p>
             </div>
-            <Check size={16} className={styles.check} aria-hidden="true" />
+            <CircleCheck size={18} className={styles.check} aria-hidden="true" />
           </div>
 
           {error ? (
@@ -122,7 +133,7 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
             </p>
           ) : null}
           <a
-            className={styles.primaryAction}
+            className={`button button--primary ${styles.primaryAction}`}
             href={destination}
             onClick={navigate}
             aria-disabled={pending}
@@ -139,7 +150,7 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
                   ? "正在进入工作台…"
                   : "正在前往身份验证…"
                 : demo
-                  ? "进入演示工作台"
+                  ? "进入演示工作台 · Launch Demo"
                   : "使用 ChatGPT 登录"}
             </span>
             {!pending ? <ArrowRight size={18} aria-hidden="true" /> : null}
@@ -154,6 +165,7 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
 
           <details className={styles.help}>
             <summary>
+              <CircleHelp size={14} aria-hidden="true" />
               需要访问帮助？
               <ChevronDown size={15} aria-hidden="true" />
             </summary>
@@ -166,7 +178,7 @@ function LoginContent({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeM
         </div>
 
         <footer className={styles.footer}>
-          <span>OpenVigil</span>
+          <span>OpenVigil Industrial AI</span>
           <span>开放协作，持续守望。</span>
         </footer>
       </section>

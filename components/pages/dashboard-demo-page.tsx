@@ -9,7 +9,9 @@ import {
   CheckCircle2,
   CircleGauge,
   Clock3,
-  Download,
+  ArrowUpRight,
+  FileText,
+  Sparkles,
   Radio,
   ShieldCheck,
   TowerControl,
@@ -150,10 +152,73 @@ function chartData(range: PowerRange): TimeSeriesPoint[] {
   });
 }
 
+function MetricBars({
+  values,
+  label,
+  striped = false,
+}: {
+  values: number[];
+  label: string;
+  striped?: boolean;
+}) {
+  const max = Math.max(1, ...values);
+  return (
+    <div
+      className={striped ? "metric-bars metric-bars--striped" : "metric-bars"}
+      title={label}
+      aria-hidden="true"
+    >
+      {values.map((value, i) => (
+        <span key={i} style={{ height: `${(100 * value) / max}%` }} />
+      ))}
+    </div>
+  );
+}
+
+function PowerSparkline({ values }: { values: number[] }) {
+  if (values.length < 2) return null;
+  const min = Math.min(...values);
+  const range = Math.max(1, Math.max(...values) - min);
+  const points = values
+    .map(
+      (value, index) =>
+        `${(index * 150) / (values.length - 1)},${30 - (27 * (value - min)) / range}`,
+    )
+    .join(" ");
+  return (
+    <svg
+      className="power-sparkline"
+      viewBox="0 0 150 34"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id="power-fill" x2="0" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".32" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <polygon points={`0,34 ${points} 150,34`} fill="url(#power-fill)" />
+      <polyline
+        points={points}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
+  );
+}
+
 export function DemoDashboardPage() {
   const workflow = useDemoWorkflow();
   const [powerRange, setPowerRange] = useState<PowerRange>("24H");
   const powerChartData = useMemo(() => chartData(powerRange), [powerRange]);
+  const dayPower = useMemo(() => chartData("24H").map((point) => point.value), []);
+  // Compare equal three-hour intervals using the dashboard's quarter-hour samples.
+  const energyIntervals = Array.from({ length: 8 }, (_, i) =>
+    dayPower.slice(1 + i * 12, 13 + i * 12).reduce((sum, mw) => sum + mw / 4, 0),
+  );
   const displayTurbines = useMemo(() => overlayClientTurbines(turbines, workflow), [workflow]);
   const displayAlarms = useMemo(() => overlayClientAlarms(alarms, workflow), [workflow]);
   const displayMissions = useMemo(() => overlayClientMissions(missions, workflow), [workflow]);
@@ -163,9 +228,12 @@ export function DemoDashboardPage() {
     [displayAgents, displayAlarms, displayMissions, displayTurbines],
   );
   const running = displayTurbines.filter((turbine) => turbine.status === "running").length;
-  const operating = displayTurbines.filter(
-    (turbine) => !["maintenance", "offline", "communication-lost"].includes(turbine.status),
-  ).length;
+  const isOperating = (turbine: (typeof displayTurbines)[number]) =>
+    !["maintenance", "offline", "communication-lost"].includes(turbine.status);
+  const operating = displayTurbines.filter(isOperating).length;
+  const turbineGroups = Array.from({ length: Math.ceil(displayTurbines.length / 8) }, (_, i) =>
+    displayTurbines.slice(i * 8, i * 8 + 8),
+  );
   const offline = displayTurbines.filter(
     (turbine) => turbine.status === "offline" || turbine.status === "communication-lost",
   ).length;
@@ -184,9 +252,7 @@ export function DemoDashboardPage() {
         left.id.localeCompare(right.id),
     )
     .slice(0, 4);
-  const activeMissions = displayMissions
-    .filter((mission) => mission.status !== "completed")
-    .slice(0, 4);
+  const activeMissions = displayMissions.filter((mission) => mission.status !== "completed");
   const baselineActivity = activityEvents.filter(
     (event) =>
       event.missionId === featuredMission.id &&
@@ -249,29 +315,31 @@ export function DemoDashboardPage() {
     <AppShell runtimeMode="demo" activePath="/">
       <PageHeader
         title="运营指挥中心"
-        description="华东海上风电场 · 64 台机组的实时状态、风险事件与 AI 运维进程"
+        description={`${windFarm.turbineCount} 台海上风电机组的实时发电态势、风险队列与多 Agent 闭环协同进度`}
         meta={
           <>
             <StatusBadge value="running" label="全场数据正常" tone="success" pulse />
             <span className="page-meta-text">2026年8月13日 星期四 · 白班</span>
-            <Link className="page-meta-text" href="/wind-farms">
-              查看风场
+            <Link className="page-meta-text" href="/work-orders" title="打开工单排程">
+              <CalendarDays size={13} /> 运行日历
             </Link>
           </>
         }
         actions={
           <>
-            <Button
-              type="button"
-              variant="secondary"
-              title="打开工单排程"
-              onClick={() => window.location.assign("/work-orders")}
+            <a className="button button--secondary button--md" href="/wind-farms">
+              <CalendarDays size={15} /> 风场矩阵 ({windFarm.turbineCount}台)
+            </a>
+            <Button type="button" variant="secondary" onClick={downloadDailyReport}>
+              <FileText size={15} /> 生成日报
+            </Button>
+            <a
+              className="button button--primary button--md"
+              href={`/missions/${featuredMission.id}`}
             >
-              <CalendarDays size={15} /> 运行日历
-            </Button>
-            <Button type="button" variant="primary" onClick={downloadDailyReport}>
-              <Download size={15} /> 生成日报
-            </Button>
+              <Sparkles size={15} /> Launch Demo · 追踪 {featuredMission.turbineId}
+              <ArrowUpRight size={15} />
+            </a>
           </>
         }
       />
@@ -301,6 +369,7 @@ export function DemoDashboardPage() {
       <section className="metrics-grid" aria-label="关键运行指标">
         <MetricCard
           label="当前功率"
+          visual={<PowerSparkline values={dayPower} />}
           value={windFarm.currentPowerMW.toFixed(1)}
           unit="MW"
           change={4.8}
@@ -310,6 +379,9 @@ export function DemoDashboardPage() {
         />
         <MetricCard
           label="24h 电量"
+          visual={
+            <MetricBars label="近 24 小时发电量 · 每 3 小时" values={energyIntervals} striped />
+          }
           value={windFarm.todayGenerationGWh.toFixed(2)}
           unit="GWh"
           change={2.1}
@@ -318,13 +390,27 @@ export function DemoDashboardPage() {
         />
         <MetricCard
           label="运行机组"
-          value={`${operating} / 64`}
+          visual={
+            <MetricBars
+              label="各组运行台数 · 按机组编号每 8 台一组"
+              values={turbineGroups.map((group) => group.filter(isOperating).length)}
+            />
+          }
+          value={`${operating} / ${displayTurbines.length}`}
           detail={`${running} 台正常 · ${displayTurbines.length - operating - offline} 台维护`}
           icon={<TowerControl size={15} />}
           tone="success"
         />
         <MetricCard
           label="平均健康度"
+          visual={
+            <MetricBars
+              label="各组平均健康分 · 按机组编号每 8 台一组"
+              values={turbineGroups.map(
+                (group) => group.reduce((sum, t) => sum + t.healthScore, 0) / group.length,
+              )}
+            />
+          }
           value={workflowKpis.averageHealth.toFixed(1)}
           unit="%"
           change={-0.6}
@@ -334,6 +420,19 @@ export function DemoDashboardPage() {
         />
         <MetricCard
           label="活跃告警"
+          visual={
+            <MetricBars
+              label="活跃告警数 · 严重、重要、警告、次要、信息"
+              values={["critical", "major", "warning", "minor", "info"].map(
+                (level) =>
+                  displayAlarms.filter(
+                    (alarm) =>
+                      alarm.severity === level &&
+                      !["resolved", "suppressed"].includes(alarm.status),
+                  ).length,
+              )}
+            />
+          }
           value={String(workflowKpis.activeAlarmCount)}
           detail={`${criticalAlarms.length} 条高优先级`}
           icon={<AlarmTriangle size={15} />}
@@ -341,6 +440,12 @@ export function DemoDashboardPage() {
         />
         <MetricCard
           label="活跃 Missions"
+          visual={
+            <MetricBars
+              label="各活跃 Mission 的执行进度"
+              values={activeMissions.map((m) => m.progressPercent)}
+            />
+          }
           value={String(workflowKpis.activeMissionCount)}
           detail={`${activeAgents} 个 Agent 活跃`}
           icon={<Bot size={15} />}
@@ -447,7 +552,7 @@ export function DemoDashboardPage() {
             }
           />
           <div className="mission-list">
-            {activeMissions.map((mission) => (
+            {activeMissions.slice(0, 4).map((mission) => (
               <a className="mission-list-row" href={`/missions/${mission.id}`} key={mission.id}>
                 <span className="mission-priority" data-risk={mission.severity}>
                   {localizedSeverityLabel(mission.severity).slice(0, 1)}

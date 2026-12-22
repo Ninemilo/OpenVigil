@@ -29,7 +29,10 @@
   --control-glass-shadow-color: color-mix(in srgb, var(--sidebar) 64%, transparent);
 }
 
-:where(button:not(.drawer-backdrop, .mobile-backdrop), .button) {
+:where(
+  button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+  .button
+) {
   --control-glass-current-sheen: var(--control-glass-sheen);
   -webkit-backdrop-filter: var(--control-glass-filter);
   backdrop-filter: var(--control-glass-filter);
@@ -45,7 +48,10 @@
   white-space: nowrap;
 }
 
-:where(button:not(.drawer-backdrop, .mobile-backdrop), .button)::before {
+:where(
+  button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+  .button
+)::before {
   background: linear-gradient(
     180deg,
     var(--control-glass-current-sheen) 0%,
@@ -64,20 +70,17 @@
 }
 
 .button--primary {
-  background-color: color-mix(in srgb, var(--primary) 92%, transparent);
-  border-color: color-mix(in srgb, var(--primary-strong) 72%, var(--control-glass-inner-edge));
-  box-shadow: var(--control-glass-shadow);
+  --control-glass-inner-edge: rgb(255 255 255 / 38%);
+  background: var(--action-fill);
+  border-color: #fdd632;
+  color: #101322;
+  box-shadow: var(--action-shadow);
 }
 
-.button--secondary {
-  background-color: color-mix(in srgb, var(--surface) 86%, transparent);
-  border-color: color-mix(in srgb, var(--border-strong) 58%, var(--control-glass-inner-edge));
-  box-shadow: var(--control-glass-shadow);
-}
-
+.button--secondary,
 .button--ghost {
-  background-color: color-mix(in srgb, var(--surface) 24%, transparent);
-  border-color: color-mix(in srgb, var(--border) 74%, transparent);
+  background: var(--glass-inset);
+  border-color: var(--glass-edge);
   box-shadow: var(--control-glass-shadow);
 }
 
@@ -113,46 +116,61 @@
 }
 
 .button[data-state="error"] {
-  background-color: color-mix(in srgb, var(--critical-soft) 88%, transparent);
+  background: color-mix(in srgb, var(--critical-soft) 88%, transparent);
   border-color: color-mix(in srgb, var(--critical) 48%, var(--control-glass-inner-edge));
   color: var(--critical);
 }
 
 .button[data-state="success"] {
-  background-color: color-mix(in srgb, var(--success-soft) 88%, transparent);
+  background: color-mix(in srgb, var(--success-soft) 88%, transparent);
   border-color: color-mix(in srgb, var(--success) 48%, var(--control-glass-inner-edge));
   color: var(--success);
 }
 
-:is(button:not(.drawer-backdrop, .mobile-backdrop), .button):is(:focus-visible, .is-focus) {
+:is(
+  button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+  .button
+):is(:focus-visible, .is-focus) {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 
-:is(button:not(.drawer-backdrop, .mobile-backdrop), .button):is(:active, .is-active):not(
-    :disabled,
-    [aria-disabled="true"]
-  ) {
+:is(
+    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+    .button
+  ):is(:active, .is-active):not(:disabled, [aria-disabled="true"]) {
   box-shadow: var(--control-glass-shadow-pressed);
 }
 
-:is(button:not(.drawer-backdrop, .mobile-backdrop), .button):disabled,
-:is(button:not(.drawer-backdrop, .mobile-backdrop), .button)[aria-disabled="true"] {
+:is(
+  button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+  .button
+):disabled,
+:is(
+  button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+  .button
+)[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.52;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :is(button:not(.drawer-backdrop, .mobile-backdrop), .button):is(:hover, .is-hover):not(
-      :disabled,
-      [aria-disabled="true"]
-    ) {
+  :is(
+      button:not(
+        .drawer-backdrop,
+        .mobile-backdrop,
+        .nav-group__label,
+        .alarm-summary-grid > button
+      ),
+      .button
+    ):is(:hover, .is-hover):not(:disabled, [aria-disabled="true"]) {
     --control-glass-current-sheen: var(--control-glass-sheen-hover);
     box-shadow: var(--control-glass-shadow-hover);
   }
 
   .button--primary:is(:hover, .is-hover):not(:disabled, [aria-disabled="true"]) {
-    background-color: color-mix(in srgb, var(--primary-strong) 92%, transparent);
+    box-shadow: var(--action-shadow);
+    filter: brightness(1.04);
   }
 
   .button--secondary:is(:hover, .is-hover):not(:disabled, [aria-disabled="true"]),
@@ -166,24 +184,36 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :where(button:not(.drawer-backdrop, .mobile-backdrop), .button),
-  :where(button:not(.drawer-backdrop, .mobile-backdrop), .button)::before {
+  :where(
+    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+    .button
+  ),
+  :where(
+    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+    .button
+  )::before {
     transition: none;
   }
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :where(button:not(.drawer-backdrop, .mobile-backdrop), .button) {
+  :where(
+    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+    .button
+  ) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 
-  :where(button:not(.drawer-backdrop, .mobile-backdrop), .button)::before {
+  :where(
+    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+    .button
+  )::before {
     display: none;
   }
 
   .button--primary {
-    background-color: var(--primary);
+    background: var(--action-solid);
   }
 
   .button--secondary,
@@ -197,13 +227,19 @@
 }
 
 @media (forced-colors: active) {
-  :where(button:not(.drawer-backdrop, .mobile-backdrop), .button) {
+  :where(
+    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+    .button
+  ) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: none;
   }
 
-  :where(button:not(.drawer-backdrop, .mobile-backdrop), .button)::before {
+  :where(
+    button:not(.drawer-backdrop, .mobile-backdrop, .nav-group__label, .alarm-summary-grid > button),
+    .button
+  )::before {
     display: none;
   }
 }

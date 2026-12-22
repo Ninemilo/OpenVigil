@@ -5,9 +5,10 @@
   grid-template-columns: 235px minmax(520px, 1fr) 315px;
 }
 .decision-queue {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   overflow: hidden;
 }
 .decision-queue__header {
@@ -184,9 +185,10 @@
 }
 .decision-evidence-bar {
   align-items: center;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   display: flex;
   gap: 6px;
   min-height: 45px;
@@ -245,9 +247,10 @@
   padding: 9px;
 }
 .alternative-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   color: var(--foreground);
   cursor: pointer;
   display: flex;

@@ -1,7 +1,8 @@
 .agent-observability {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   display: grid;
   grid-template-columns: repeat(6, 1fr);
   margin-bottom: 9px;
@@ -77,9 +78,10 @@
   gap: 10px;
 }
 .agent-layer {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   overflow: hidden;
 }
 .agent-layer__header {
@@ -140,9 +142,10 @@
   padding: 10px;
 }
 .agent-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   color: var(--foreground);
   cursor: pointer;
   display: flex;
@@ -492,9 +495,10 @@
 }
 .agent-live-strip {
   align-items: stretch;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   display: grid;
   gap: 0;
   grid-template-columns: 1.15fr repeat(5, minmax(0, 1fr));

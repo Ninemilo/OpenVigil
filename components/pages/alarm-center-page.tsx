@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowRight,
   TriangleAlert as AlarmTriangle,
   Bot,
   ChevronDown,
@@ -36,6 +37,7 @@ import {
   alarmRowId,
   alarmSearchText,
   productionAlarmEventTypes,
+  severityLabel,
 } from "./alarm-center-support";
 
 export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "production" }) {
@@ -186,7 +188,14 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
   return (
     <AppShell runtimeMode={runtimeMode} activePath="/alarms">
       <PageHeader
-        eyebrow="智能运维"
+        actions={
+          runtimeMode === "demo" &&
+          featuredAlarm && (
+            <Button variant="primary" onClick={() => setSelectedAlarmId(featuredAlarm.id)}>
+              查看 {featuredAlarm.turbineId} 告警详情 <ArrowRight size={15} />
+            </Button>
+          )
+        }
         title="告警中心"
         description="工业级告警分级、关联分析与 AI 诊断闭环"
         breadcrumb={["智能运维", "告警中心"]}
@@ -270,7 +279,7 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
               onClick={() => setSeverity("warning")}
               className={cn(severity === "warning" && "active")}
             >
-              <span className="summary-icon summary-icon--maintenance">
+              <span className="summary-icon summary-icon--warning-level">
                 <Activity size={16} />
               </span>
               <span>
@@ -283,7 +292,7 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
               onClick={() => setSeverity("all")}
               className={cn(severity === "all" && "active")}
             >
-              <span className="summary-icon summary-icon--info">
+              <span className="summary-icon summary-icon--diagnosed">
                 <Bot size={16} />
               </span>
               <span>
@@ -294,6 +303,19 @@ export function AlarmCenterPage({ runtimeMode }: { runtimeMode: "demo" | "produc
             </button>
           </section>
 
+          <div className="segmented alarm-severity" role="group" aria-label="按告警严重度筛选">
+            {(["all", "critical", "major", "warning", "minor", "info"] as const).map((level) => (
+              <button
+                type="button"
+                key={level}
+                className={cn(severity === level && "active")}
+                aria-pressed={severity === level}
+                onClick={() => setSeverity(level)}
+              >
+                {level === "all" ? "全部" : severityLabel[level]}
+              </button>
+            ))}
+          </div>
           <DataTable
             columns={alarmColumns}
             csvExport={alarmCsvExport}

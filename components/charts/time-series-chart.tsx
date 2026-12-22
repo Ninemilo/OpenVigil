@@ -69,7 +69,7 @@ export function TimeSeriesChart({
     const chart = init(elementRef.current);
     const text = css("--foreground-muted", "#647179");
     const grid = css("--chart-grid", "#e9edef");
-    const primary = css("--primary", "#176b75");
+    const primary = css("--chart-line", "#00a4ee");
     const critical = css("--critical", "#c84545");
     const info = css("--info", "#3978b9");
     const warning = css("--warning", "#b8790b");

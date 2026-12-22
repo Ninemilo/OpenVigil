@@ -10,6 +10,7 @@ export function MetricCard({
   detail,
   change,
   changeLabel,
+  visual,
   icon,
   tone = "neutral",
 }: {
@@ -19,6 +20,7 @@ export function MetricCard({
   detail?: string;
   change?: number;
   changeLabel?: string;
+  visual?: ReactNode;
   icon?: ReactNode;
   tone?: "neutral" | "success" | "warning" | "critical" | "info";
 }) {
@@ -32,6 +34,7 @@ export function MetricCard({
       <div className="metric-card__value">
         {value} {unit ? <small>{unit}</small> : null}
       </div>
+      {visual}
       <div className="metric-card__footer">
         {typeof change === "number" ? (
           <span className={cn("metric-card__change", positive ? "positive" : "negative")}>

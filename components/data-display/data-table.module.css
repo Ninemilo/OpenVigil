@@ -1,9 +1,10 @@
 .root {
   overflow: visible;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--glass-radius);
+  background: var(--glass);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: var(--glass-blur);
 }
 
 .toolbar,
@@ -51,7 +52,7 @@
   min-height: 32px;
   padding: 0 9px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 99px;
   color: var(--foreground-muted);
   background: var(--surface);
 }
@@ -74,7 +75,7 @@
 
 .searchField {
   width: 100%;
-  background: var(--surface-subtle);
+  background: var(--glass-inset);
 }
 
 .searchField:focus-within {
@@ -139,7 +140,7 @@
   gap: 6px;
   padding: 7px 9px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 99px;
   color: var(--foreground-muted);
   font-weight: 650;
   cursor: pointer;
@@ -193,7 +194,7 @@
   height: 44px;
   padding: 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-subtle);
+  background: var(--glass-inset);
   color: var(--foreground-muted);
   font-size: var(--font-body);
   font-weight: 600;
@@ -238,6 +239,8 @@
 }
 
 .sortButton {
+  box-shadow: none;
+  backdrop-filter: none;
   display: inline-flex;
   gap: 5px;
   align-items: center;
@@ -251,6 +254,9 @@
   cursor: pointer;
 }
 
+.sortButton::before {
+  display: none;
+}
 .sortButton:hover {
   color: var(--foreground);
 }
@@ -263,8 +269,8 @@
 
 .pagination {
   border-top: 1px solid var(--border);
-  background: var(--surface-subtle);
-  border-radius: 0 0 12px 12px;
+  background: var(--glass-inset);
+  border-radius: 0 0 var(--glass-radius) var(--glass-radius);
 }
 
 .pagination > div {
@@ -277,7 +283,7 @@
   width: 30px;
   height: 30px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 99px;
   color: var(--foreground-muted);
   background: var(--surface);
   cursor: pointer;

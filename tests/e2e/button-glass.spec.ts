@@ -104,8 +104,10 @@ test("button glass material renders all eight states without losing accessibilit
     await expect(defaultButton).toHaveCSS("backdrop-filter", "none");
     await expect(defaultButton, "reduced transparency keeps an opaque primary fallback").toHaveCSS(
       "background-color",
-      "rgb(23, 107, 117)",
+      "rgb(250, 204, 21)",
     );
+    await expect(defaultButton).toHaveCSS("background-image", "none");
+    await expect(defaultButton).toHaveCSS("color", "rgb(16, 19, 34)");
   } finally {
     await context.close();
   }

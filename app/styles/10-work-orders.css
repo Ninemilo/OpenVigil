@@ -52,9 +52,10 @@
   margin-top: 3px;
 }
 .work-order-summary {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   margin-bottom: 9px;

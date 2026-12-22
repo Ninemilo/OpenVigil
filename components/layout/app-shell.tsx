@@ -12,8 +12,8 @@ import {
   CloudSnow,
   CloudSun,
   Menu,
-  Monitor,
-  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Sun,
   type LucideIcon,
@@ -44,7 +44,9 @@ import {
   type RuntimeHealthSnapshot,
 } from "@/lib/query-state";
 
-import type { RuntimeMode } from "./app-shell-navigation";
+import { ThemeControl } from "./theme-control";
+import { navigationOwnerPath } from "@/lib/navigation-ownership";
+import { navigation as navigationGroups, type RuntimeMode } from "./app-shell-navigation";
 import { ShellSidebar, useShellNavigation } from "./app-shell-sidebar";
 import { CommandPalette } from "./app-shell-search";
 import { ShellNotifications } from "./app-shell-notifications";
@@ -59,9 +61,6 @@ type RuntimeEnvelope = {
 type CurrentWeatherEnvelope = {
   readonly data: CurrentWeather;
 };
-
-const themePreferenceKey = "openvigil-theme";
-const legacyThemePreferenceKey = "windops-theme";
 
 const snapshotTime = new Date(windFarm.lastUpdatedAt).toLocaleTimeString("zh-CN", {
   hour: "2-digit",
@@ -88,72 +87,6 @@ async function fetchCurrentWeather(signal: AbortSignal): Promise<CurrentWeatherE
   });
   if (!response.ok) throw new Error(`Current weather returned ${response.status}.`);
   return (await response.json()) as CurrentWeatherEnvelope;
-}
-
-function ThemeControl() {
-  const [theme, setTheme] = useState<"light" | "dark" | "system">("light");
-
-  useEffect(() => {
-    const current = window.localStorage.getItem(themePreferenceKey);
-    const stored = current ?? window.localStorage.getItem(legacyThemePreferenceKey);
-    if (current === null && stored !== null) {
-      window.localStorage.setItem(themePreferenceKey, stored);
-    }
-    const preference =
-      stored === "dark" || stored === "light" || stored === "system" ? stored : "light";
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = (value: "light" | "dark" | "system") => {
-      document.documentElement.dataset.theme =
-        value === "system" ? (media.matches ? "dark" : "light") : value;
-      document.documentElement.style.colorScheme =
-        value === "system" ? (media.matches ? "dark" : "light") : value;
-      window.dispatchEvent(new CustomEvent("openvigil-theme-change"));
-    };
-    apply(preference);
-    const frame = window.requestAnimationFrame(() => setTheme(preference));
-    const handleSystemChange = () => {
-      if ((window.localStorage.getItem(themePreferenceKey) ?? "light") === "system") {
-        apply("system");
-      }
-    };
-    media.addEventListener("change", handleSystemChange);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      media.removeEventListener("change", handleSystemChange);
-    };
-  }, []);
-
-  function toggleTheme() {
-    const next = theme === "light" ? "dark" : theme === "dark" ? "system" : "light";
-    setTheme(next);
-    window.localStorage.setItem(themePreferenceKey, next);
-    document.documentElement.dataset.theme =
-      next === "system"
-        ? window.matchMedia("(prefers-color-scheme: dark)").matches
-          ? "dark"
-          : "light"
-        : next;
-    document.documentElement.style.colorScheme = document.documentElement.dataset.theme;
-    window.dispatchEvent(new CustomEvent("openvigil-theme-change"));
-  }
-
-  return (
-    <Button
-      size="icon"
-      variant="ghost"
-      onClick={toggleTheme}
-      aria-label={`当前${theme === "system" ? "跟随系统" : theme === "light" ? "浅色" : "深色"}，点击切换主题`}
-      title={`主题：${theme}`}
-    >
-      {theme === "light" ? (
-        <Sun size={17} />
-      ) : theme === "dark" ? (
-        <Moon size={17} />
-      ) : (
-        <Monitor size={17} />
-      )}
-    </Button>
-  );
 }
 
 export function AppShell({
@@ -199,6 +132,11 @@ export function AppShell({
     [displayDecisions],
   );
   const navigation = useShellNavigation();
+  const owner = navigationOwnerPath(activePath, runtimeMode);
+  const currentGroup = navigationGroups.find((group) =>
+    group.items.some((item) => item.href === owner),
+  );
+  const currentItem = currentGroup?.items.find((item) => item.href === owner);
   const { collapsed, mobileOpen, overlayNavigation, navigationReady, setMobileOpen } = navigation;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -298,6 +236,18 @@ export function AppShell({
             >
               <Menu size={19} />
             </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="topbar-collapse"
+              disabled={!navigationReady}
+              aria-label={collapsed ? "展开主导航" : "折叠主导航"}
+              aria-expanded={!collapsed}
+              aria-controls="openvigil-primary-sidebar"
+              onClick={navigation.toggleCollapsed}
+            >
+              {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            </Button>
             <div className="live-context" aria-live="polite">
               <StatusBadge
                 value={runtimeMode}
@@ -350,6 +300,11 @@ export function AppShell({
                 </span>
               )}
             </div>
+            {currentGroup && currentItem && (
+              <span className="topbar-path">
+                {currentGroup.label} <span>/</span> <strong>{currentItem.label}</strong>
+              </span>
+            )}
           </div>
           <div className="topbar__right">
             <div
@@ -379,7 +334,7 @@ export function AppShell({
                     ? `${currentWeather.windDirection} ${currentWeather.windSpeedMps.toFixed(1)} m/s${currentWeather.stale ? " · 陈旧" : ""}`
                     : weatherQuery.isPending
                       ? "正在连接和风天气"
-                      : "保留业务页面，稍后自动重试"}
+                      : "稍后自动重试"}
                   {currentWeather ? (
                     <>
                       {" · "}
@@ -400,7 +355,7 @@ export function AppShell({
               <span>搜索机组、告警、Mission…</span>
               <kbd>Ctrl K</kbd>
             </button>
-            <div className="topbar-divider" />
+            <ThemeControl />
             <GuideLink
               className="topbar-guide"
               href="/guide"
@@ -410,7 +365,6 @@ export function AppShell({
               <BookOpen size={17} aria-hidden="true" />
               <span>使用指南</span>
             </GuideLink>
-            <ThemeControl />
             <ShellNotifications
               open={notificationsOpen}
               onToggle={() => setNotificationsOpen((value) => !value)}
@@ -433,7 +387,7 @@ export function AppShell({
               </a>
             ) : (
               <a className="user-menu" href="/login" aria-label="打开登录页面">
-                <Avatar label="林 工" tone="slate" size="sm" />
+                <Avatar label="林" tone="slate" size="sm" />
                 <span>
                   <strong>林工</strong>
                   <small>值班工程师</small>

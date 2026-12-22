@@ -32,9 +32,9 @@ test("the global stylesheet preserves import order and the reviewed rule stream"
     styleFiles.map((file) => readFile(new URL(`app/styles/${file}`, root), "utf8")),
   );
   const ruleStream = modules.join("").replaceAll(/\s+/g, "");
-  // Includes the guide entry's desktop and mobile top-bar rules.
+  // Includes the liquid glass shell, responsive controls and opaque fallback.
   assert.equal(
     createHash("sha256").update(ruleStream).digest("hex"),
-    "acd90014932c62593e698c26c3b4548fd5444737c1cded27b3b2983dfda02cb0",
+    "34af2ceae34d212262e2853e3ece9af4150656c65ea4af7815c9156a6b0c660d",
   );
 });

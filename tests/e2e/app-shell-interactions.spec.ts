@@ -72,3 +72,50 @@ test("notification toggle and Escape preserve the original three demo links", as
   await toggle.click();
   await expect(popover).toHaveCount(0);
 });
+
+test("dashboard shortcuts and navigation groups lead to the existing workspaces", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const actions = page.locator(".page-header__actions");
+  await expect(actions.locator(".button")).toHaveText([/风场矩阵/, "生成日报", /追踪 WT-023/]);
+  await expect(actions.getByRole("link", { name: /风场矩阵/ })).toHaveAttribute(
+    "href",
+    "/wind-farms",
+  );
+  await expect(page.getByRole("link", { name: "运行日历" })).toHaveAttribute(
+    "href",
+    "/work-orders",
+  );
+  const report = page.waitForEvent("download");
+  await actions.getByRole("button", { name: "生成日报" }).click();
+  expect((await report).suggestedFilename()).toMatch(/^openvigil-daily-report-.*\.csv$/);
+  const group = page.getByRole("button", { name: "运维执行" });
+  const workOrders = page.locator(".sidebar__nav a[href='/work-orders']");
+  await expect(group).toHaveAttribute("aria-expanded", "false");
+  await group.click();
+  await expect(workOrders).toBeVisible();
+  await group.click();
+  await expect(workOrders).toBeHidden();
+  await actions.getByRole("link", { name: /追踪 WT-023/ }).click();
+  await expect(page).toHaveURL(/\/missions\/MISSION-2026-0823$/);
+  await expect(page.locator("main h1")).toContainText("MISSION-2026-0823");
+});
+
+test("alarm pills filter the actual rows and the featured shortcut opens a detail drawer", async ({
+  page,
+}) => {
+  await page.goto("/alarms");
+  const filters = page.getByRole("group", { name: "按告警严重度筛选" });
+  await filters.getByRole("button", { name: "次要" }).click();
+  const rows = page.locator("tbody tr");
+  await expect(rows.first()).toContainText("次要");
+  await expect(rows.filter({ hasNotText: "次要" })).toHaveCount(0);
+  await page.getByRole("button", { name: "清除筛选" }).click();
+  await expect(filters.getByRole("button", { name: "全部" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByRole("button", { name: /查看 WT-023 告警详情/ }).click();
+  await expect(page.getByRole("dialog")).toContainText("WT-023");
+});

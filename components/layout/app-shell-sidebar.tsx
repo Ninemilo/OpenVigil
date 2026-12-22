@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronDown, PanelLeftClose, PanelLeftOpen, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/primitives";
 import { BrandLogo } from "@/components/ui/brand-logo";
+import { turbines } from "@/lib/farm-data";
 import { WindFarmIcon } from "@/components/ui/wind-icons";
 import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
 import { useAccessibleDialog } from "@/lib/use-accessible-dialog";
@@ -115,6 +116,7 @@ export function ShellSidebar({
     () => visibleNavigationFor(runtimeMode, can),
     [can, runtimeMode],
   );
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   return (
     <>
       {mobileOpen ? (
@@ -143,6 +145,15 @@ export function ShellSidebar({
               <small>工业智能</small>
             </span>
           </Link>
+          <button
+            aria-controls="openvigil-primary-sidebar"
+            aria-expanded={!collapsed}
+            className="sidebar-collapse"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+          >
+            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          </button>
           <Button
             size="icon"
             variant="ghost"
@@ -162,62 +173,99 @@ export function ShellSidebar({
             <small>{isProduction ? "生产资产范围" : "当前风场"}</small>
             <strong>{isProduction ? "风场目录" : "华东海上风电场"}</strong>
           </span>
-          <ChevronDown size={14} />
+          {isProduction ? (
+            <ChevronDown size={14} />
+          ) : (
+            <small className="farm-count">{turbines.length}台</small>
+          )}
         </Link>
 
         <nav className="sidebar__nav" aria-label="主导航">
-          {visibleNavigation.map((group) => (
-            <div className="nav-group" key={group.label}>
-              <span className="nav-group__label">{group.label}</span>
-              <div className="nav-group__items">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const href =
-                    isProduction && item.href === "/turbines/WT-023" ? "/wind-farms" : item.href;
-                  const active = isNavigationItemActive(activePath, href, runtimeMode);
-                  if (item.disabled) {
+          {visibleNavigation.map((group) => {
+            const first = group.items[0];
+            const overview = first.href === "/";
+            const activeGroup = group.items.some((item) =>
+              isNavigationItemActive(activePath, item.href, runtimeMode),
+            );
+            const open =
+              overview ||
+              (collapsed && !overlayNavigation) ||
+              (expanded[group.label] ??
+                (activeGroup || ["资产与监测", "智能运维", "AI 运营"].includes(group.label)));
+            const GroupIcon = first.icon;
+            const count = isProduction
+              ? null
+              : group.label === "智能运维"
+                ? workflowKpis.activeAlarmCount
+                : group.label === "AI 运营"
+                  ? workflowKpis.activeMissionCount
+                  : null;
+            return (
+              <div className={cn("nav-group", overview && "nav-group--home")} key={group.label}>
+                {!overview && (
+                  <button
+                    type="button"
+                    className="nav-group__label"
+                    aria-expanded={open}
+                    onClick={() => setExpanded((prev) => ({ ...prev, [group.label]: !open }))}
+                  >
+                    <GroupIcon size={15} />
+                    <span>{group.label}</span>
+                    {count != null && <small>{count}</small>}
+                    <ChevronDown size={14} />
+                  </button>
+                )}
+                <div className="nav-group__items" hidden={!open}>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const href =
+                      isProduction && item.href === "/turbines/WT-023" ? "/wind-farms" : item.href;
+                    const active = isNavigationItemActive(activePath, href, runtimeMode);
+                    if (item.disabled) {
+                      return (
+                        <span
+                          className="nav-item nav-item--disabled"
+                          aria-disabled="true"
+                          title={`${item.label} · 下一阶段`}
+                          key={item.label}
+                        >
+                          <Icon size={17} />
+                          <span>{item.label}</span>
+                          <small>即将开放</small>
+                        </span>
+                      );
+                    }
                     return (
-                      <span
-                        className="nav-item nav-item--disabled"
-                        aria-disabled="true"
-                        title={`${item.label} · 下一阶段`}
+                      <a
+                        className={cn("nav-item", active && "nav-item--active")}
+                        href={href}
                         key={item.label}
+                        title={collapsed ? item.label : undefined}
+                        aria-label={overview ? item.label : undefined}
+                        aria-current={active ? "page" : undefined}
                       >
                         <Icon size={17} />
-                        <span>{item.label}</span>
-                        <small>即将开放</small>
-                      </span>
+                        <span>{overview ? group.label : item.label}</span>
+                        {item.badge && !isProduction ? (
+                          <small>
+                            {item.href === "/alarms"
+                              ? workflowKpis.activeAlarmCount
+                              : item.href === "/missions"
+                                ? workflowKpis.activeMissionCount
+                                : item.href === "/decisions"
+                                  ? pendingDecisionCount
+                                  : item.href === "/agents"
+                                    ? workflowKpis.activeAgentCount
+                                    : item.badge}
+                          </small>
+                        ) : null}
+                      </a>
                     );
-                  }
-                  return (
-                    <a
-                      className={cn("nav-item", active && "nav-item--active")}
-                      href={href}
-                      key={item.label}
-                      title={collapsed ? item.label : undefined}
-                      aria-current={active ? "page" : undefined}
-                    >
-                      <Icon size={17} />
-                      <span>{item.label}</span>
-                      {item.badge && !isProduction ? (
-                        <small>
-                          {item.href === "/alarms"
-                            ? workflowKpis.activeAlarmCount
-                            : item.href === "/missions"
-                              ? workflowKpis.activeMissionCount
-                              : item.href === "/decisions"
-                                ? pendingDecisionCount
-                                : item.href === "/agents"
-                                  ? workflowKpis.activeAgentCount
-                                  : item.badge}
-                        </small>
-                      ) : null}
-                    </a>
-                  );
-                })}
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </nav>
 
         <div className="sidebar__footer">
@@ -240,14 +288,6 @@ export function ShellSidebar({
               )}
             />
           </div>
-          <button
-            className="sidebar-collapse"
-            onClick={toggleCollapsed}
-            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
-          >
-            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
-            <span>{collapsed ? "展开" : "收起侧栏"}</span>
-          </button>
         </div>
       </aside>
     </>

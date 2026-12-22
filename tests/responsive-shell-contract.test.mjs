@@ -9,6 +9,7 @@ test("the shell implements the tablet, laptop, and mobile interaction contracts"
   const [shell, css] = await Promise.all([
     Promise.all([
       readFile(new URL("components/layout/app-shell.tsx", root), "utf8"),
+      readFile(new URL("components/layout/theme-control.tsx", root), "utf8"),
       readFile(new URL("components/layout/app-shell-sidebar.tsx", root), "utf8"),
     ]).then((parts) => parts.join("\n")),
     Promise.all(
