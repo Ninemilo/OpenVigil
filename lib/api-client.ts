@@ -26,6 +26,16 @@ export class OpenVigilApiError extends Error {
   }
 }
 
+export const auditedReadRetry = {
+  retry: (failures: number, error: Error) =>
+    failures === 0 &&
+    error instanceof OpenVigilApiError &&
+    error.status === 503 &&
+    (error.code === "READ_AUDIT_UNAVAILABLE" || error.code === "READ_AUDIT_BACKPRESSURE"),
+  // Read audit admission returns Retry-After: 1 on these responses.
+  retryDelay: 1_000,
+};
+
 function failureKind(status: number): ApiAccessFailure["kind"] | null {
   if (status === 401) return "authentication";
   if (status === 403) return "authorization";
@@ -138,6 +148,7 @@ async function postWithNetworkRetry(
   body: string,
   headers: HeadersInit,
   signal?: AbortSignal,
+  beforeRetry?: () => Promise<void>,
 ): Promise<Response> {
   const send = () =>
     fetch(path, {
@@ -150,6 +161,10 @@ async function postWithNetworkRetry(
     return await send();
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (beforeRetry) {
+      await beforeRetry();
+      signal?.throwIfAborted();
+    }
     // A transport failure can happen after the backend committed. The same
     // key makes this single retry a response replay instead of a second side effect.
     try {
@@ -198,6 +213,8 @@ export async function apiPostCommand<T>(
   body: unknown,
   idempotencyKey: string,
   signal?: AbortSignal,
+  expectedSubject?: string,
+  beforeRetry?: () => Promise<void>,
 ): Promise<T> {
   const response = await postWithNetworkRetry(
     path,
@@ -206,8 +223,10 @@ export async function apiPostCommand<T>(
       accept: "application/json",
       "content-type": "application/json",
       "idempotency-key": idempotencyKey,
+      ...(expectedSubject ? { "x-windops-expected-subject": expectedSubject } : {}),
     },
     signal,
+    beforeRetry,
   );
   const payload = await parseResponse<T>(response, undefined, path, idempotencyKey);
   publishApiAccessRecovery({ scope: path, operationKey: idempotencyKey });

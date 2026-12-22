@@ -61,8 +61,12 @@ def pg_boundary(monkeypatch):
     async def migrate(self):
         assert make_url(self.url).database == self.name
 
+    async def normalize(self):
+        assert self.engine is target
+
     monkeypatch.setattr(database_module, "create_async_engine", engine)
     monkeypatch.setattr(OwnedEvaluationDatabase, "_migrate", migrate)
+    monkeypatch.setattr(OwnedEvaluationDatabase, "_normalize_migration_default_source", normalize)
     return admin, target, statements, urls
 
 

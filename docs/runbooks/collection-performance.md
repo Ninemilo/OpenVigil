@@ -97,3 +97,82 @@ The production-shaped regression fixture builds 250 Missions with 1,000 Evidence
 recorded an 8,003,383-byte Python peak against a 33,554,432-byte configured ceiling. The same test
 repeats a 128 KiB limit twice and requires both attempts to fail before atomic replacement. CI stores
 the measured peak, configured ceiling, and primary entity count as JUnit suite properties.
+
+## Field evidence reconnect pilot
+
+Open and authorize the work-order task while the device is online. Use a separate drawer opening for
+each registered trial. If the drawer has a sample, use **导出本次弱网统计** once at the end of the
+trial. The export measures foreground automatic recovery after the browser reports `online`. Retain
+the local trial register separately from the redacted reports. Submit one final export for each
+independent trial with samples. Copies and intermediate exports from the same drawer would count
+the same attempts more than once because separate reports carry no trial identifier.
+
+A hidden page pauses automatic recovery and cancels in-flight evidence recovery requests. Returning to the
+drawer rechecks access and resumes the stored command under the same completion key. An `online`
+event received while hidden contributes no timing sample. A foreground attempt interrupted by hiding
+is censored, including during the initial work-order authorization read for a queued command. The
+later visibility-driven recovery contributes no timing sample unless a new foreground `online` event occurs.
+If that event arrives while the drawer is still reading the queued draft or its authorization,
+the same recovery uses the event time and records one outcome for the queued task.
+If the whole trial produces zero foreground attempts, the drawer offers no export. Keep the trial
+in the device coverage register with its zero-sample outcome and verify the result against the
+authoritative work-order ledger. Exclude it from the pooled attempt and latency statistics.
+
+New drafts store the original bytes and draft metadata in separate IndexedDB stores in one
+transaction. If either write fails, the previously saved file, checksum, and measurements remain
+together. Version-one drafts retain their saved Blob and can still be submitted if its bytes are
+readable. If an older tab still holds the draft database open, the work order asks the operator
+to close that tab. When an operator reopens the drawer and its request is still queued, a wait
+notice appears after two seconds. The drawer resumes reading the saved draft automatically when
+that connection closes. The conflict review reads the original on demand and keeps it available
+until the operator confirms cleanup.
+
+The client reads the local original and renews its lease before the final work-order access check.
+The lease and grant must still be valid when the client starts the PUT. In separate access-revocation
+trials, revoke access while a valid grant response is delayed or while the device is still reading
+the original. Check that both the upload and completion remain unsent and the local draft remains
+available. The object store applies the signed URL's existing expiry to a grant already issued.
+
+Each upload authorization and completion request has a 35-second deadline covering the response
+headers and body. On timeout or disconnect, the draft releases its local lease and retains the
+original file, frozen request data, and idempotency keys. In the stalled-authorization trial, send
+the response headers and part of the JSON body, then hold the connection past the deadline. Verify
+that the next foreground attempt can acquire the lease, use the original request key, and obtain a
+single uploaded original and completion receipt.
+
+The production work-order ledger applies the same 35-second deadline to its response body. After
+the completion receipt is stored, a stalled ledger read leaves the receipt visible and allows the
+next foreground recovery. To verify this, stall the ledger body after a successful completion and
+trigger a new `online` event. Check that the client can recheck scope during the stall, cancel the
+ledger read at its deadline, and refresh only the ledger when the operator retries. Verify one
+original upload and one completion command.
+
+If read audit admission returns `READ_AUDIT_UNAVAILABLE` or `READ_AUDIT_BACKPRESSURE`, the
+client retries the ledger or the current session and work-order scope once after one second.
+Closing the task cancels a pending scope retry. The client uses the current authorization and grant
+expiry to decide whether the transfer can start.
+
+Run the local merge on the explicitly selected final exports from the same cohort.
+
+```powershell
+node --experimental-strip-types scripts/merge-field-reconnect-reports.mjs `
+  .artifacts/field-reconnect-pilot/trial-01.json `
+  .artifacts/field-reconnect-pilot/trial-02.json
+```
+
+The merge validates every export before emitting a summary. It accepts up to 1,000 regular UTF-8
+JSON files of at most 64 KiB each and rejects repeated paths, schema or bucket drift, unknown fields,
+and inconsistent or overflowing counts. The summary contains report counts and pooled statistics.
+Equal metrics from separate input files are valid because independent trials can produce the same
+aggregate.
+
+`observedAttempts` excludes censored and still-running attempts. `verifiedPerObservedAttempt`
+divides verified receipts by that denominator and uses `null` when the denominator is zero. A
+`pending` outcome stays in the observed denominator even when the command could later be verified.
+The latency percentiles are nearest-rank upper bounds from pooled fixed histogram counts and only
+include verified receipts. A `null` percentile can indicate either an empty sample or a rank within
+the bucket above 300,000 ms. Use `sampleCount` and the last bucket to distinguish these cases.
+
+Keep real-device, software fixture, and real-service laboratory reports in separate cohorts. Use
+the server work-order ledger for duplicate evidence and the trial register for managed-device
+coverage. Evaluate field readiness with the registered pilot evidence.

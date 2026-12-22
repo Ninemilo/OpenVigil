@@ -103,7 +103,7 @@ alembic upgrade head
 windops-reference-import --reference-pack wt023
 ```
 
-当前唯一迁移头为 `0033_knowledge_numeric_review`；可在 `backend` 目录运行 `python scripts/verify_migration_head.py` 核对迁移图与文档声明。
+当前唯一迁移头为 `0035_alarm_unassigned_rule`；可在 `backend` 目录运行 `python scripts/verify_migration_head.py` 核对迁移图与文档声明。
 
 参考数据导入会提示输入 `operations_manager` 密钥。随后可在四个独立终端启动 outbox relay、Dramatiq worker、读审计 worker 和 API：
 

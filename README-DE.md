@@ -103,7 +103,7 @@ alembic upgrade head
 windops-reference-import --reference-pack wt023
 ```
 
-Der derzeit einzige Migrations-Head lautet `0033_knowledge_numeric_review`. Führen Sie in `backend/` den Befehl `python scripts/verify_migration_head.py` aus, um den Migrationsgraphen und die dokumentierten Angaben zu prüfen.
+Der derzeit einzige Migrations-Head lautet `0035_alarm_unassigned_rule`. Führen Sie in `backend/` den Befehl `python scripts/verify_migration_head.py` aus, um den Migrationsgraphen und die dokumentierten Angaben zu prüfen.
 
 Der Referenzimport fragt nach dem Schlüssel für `operations_manager`. Starten Sie anschließend das Outbox-Relay, den Dramatiq-Worker, den Read-Audit-Worker und die API in vier separaten Terminals:
 

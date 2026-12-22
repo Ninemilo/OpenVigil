@@ -206,6 +206,9 @@ class _ProjectionBudget:
         self.peak_memory_bytes = max(self.peak_memory_bytes, self.estimated_memory_bytes)
         self.check_actual_memory()
 
+    def release_memory(self, size: int) -> None:
+        self.estimated_memory_bytes = max(0, self.estimated_memory_bytes - size)
+
     def reserve_graph(self, delta: int) -> None:
         self.graph_bytes += delta
         if self.graph_bytes > self.limits.max_graph_bytes:

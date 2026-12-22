@@ -9,6 +9,7 @@ from windops_backend.model_agent_execution import (
     SkillDefinition,
     ToolDefinition,
 )
+from windops_backend.model_alarm_grouping import AlarmGroup, AlarmGroupMember
 from windops_backend.model_base import DEFAULT_TENANT_ID, JSON_VALUE, Base, utcnow
 from windops_backend.model_benchmark import (
     AnomalyAlertPolicyState,
@@ -125,6 +126,8 @@ __all__ = (
     "QuarantinedScadaSample",
     "DomainEvent",
     "Alarm",
+    "AlarmGroup",
+    "AlarmGroupMember",
     "Mission",
     "CatalogVersion",
     "AgentDefinition",

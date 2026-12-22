@@ -71,6 +71,23 @@ and twin buckets. The database URL must use `postgresql+asyncpg`, TLS, and a
 database role limited to CARE metadata registration. Do not copy the general
 `windops-runtime` Secret into this Secret.
 
+### Main-bearing alarm grouping
+
+`WINDOPS_ALARM_GROUPING_RULES` defaults to `{}`. Each JSON object key is a
+turbine ID. Its rule carries `wind_farm_id`, `mode`, `version`, the source
+contract `unit`, `adjacent_gap_seconds` and `maximum_span_seconds`. Use
+`mode=shadow` for the first comparison. The scoped alarm API reads those
+groups with `view=groups&group_mode=shadow`, while baseline Alarm and Mission
+writes continue. Freeze an approved site rule and compare the same input
+before changing one turbine to `mode=grouped`.
+
+Optional recovery requires both `recovery_below` and `recovery_sources`.
+Use the approved source contract and site procedure for the rule values.
+Active groups keep their original rule version and window. To stop new
+grouping decisions for the turbine, remove that key and reload backend
+configuration. Existing members, decisions and receipts remain readable
+within their authorized scopes.
+
 ### CARE benchmark object storage
 
 Provision `WINDOPS_MINIO_CARE_BUCKET` as a private, versioned bucket separate
@@ -170,7 +187,7 @@ The required rollout order is:
 
 1. verified backup and approved change window;
 2. `windops-runtime` secret revision and exact image digest;
-3. migration Job completion at Alembic head `0033_knowledge_numeric_review`;
+3. migration Job completion at Alembic head `0035_alarm_unassigned_rule`;
 4. API, worker and relay rollout with all probes healthy;
 5. built-image CARE checkpoint/resume smoke and a protected full-scale CARE Job;
 6. external release test with no skip;

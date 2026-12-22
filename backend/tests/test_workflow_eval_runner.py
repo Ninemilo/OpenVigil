@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from windops_backend.agents import reasoning_deterministic
 from windops_backend.agents.reasoning import LiteLLMReasoningProvider
 from windops_backend.operations.workflow_eval import (
     PRE_REVIEW_NODES,
@@ -26,6 +28,12 @@ from windops_backend.operations.workflow_eval_budget import (
     ModelRate,
     WorkflowBudgetLimits,
     WorkflowEvalBudget,
+    receipt_prefix_sha256,
+)
+from windops_backend.operations.workflow_eval_contracts import (
+    WorkflowCaseInput,
+    WorkflowFacts,
+    canonical_sha256,
 )
 from windops_backend.operations.workflow_eval_inputs import load_input_bundle
 from windops_backend.operations.workflow_eval_observer import PublicCallObserver
@@ -33,7 +41,7 @@ from windops_backend.operations.workflow_eval_observer import PublicCallObserver
 FIXTURES = Path(__file__).parent / "fixtures" / "workflow-eval"
 
 
-def budget() -> WorkflowEvalBudget:
+def budget(*, require_case_scope: bool = False) -> WorkflowEvalBudget:
     return WorkflowEvalBudget(
         FrozenRateCard(
             schema_version="openvigil.workflow-eval-rate-card.v1",
@@ -64,12 +72,31 @@ def budget() -> WorkflowEvalBudget:
             max_request_seconds=10,
             max_total_seconds=100,
         ),
+        require_case_scope=require_case_scope,
     )
 
 
 @pytest.mark.asyncio
-async def test_actual_graph_from_source_only_stops_at_human_review(tmp_path: Path) -> None:
+@pytest.mark.parametrize("farm_authorized", [False, True])
+async def test_actual_graph_from_source_only_stops_at_human_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, farm_authorized: bool
+) -> None:
+    class ReplayClock(datetime):
+        @classmethod
+        def now(cls, tz=UTC) -> datetime:
+            return cls(2099, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(reasoning_deterministic, "datetime", ReplayClock)
     case = load_input_bundle(FIXTURES / "inputs.json").cases[0]
+    if farm_authorized:
+        source = case.model_dump(mode="json")
+        scope = source["facts"]["caller_scope"]
+        scope["turbine_ids"] = []
+        scope["data_scopes"].append("asset")
+        source["source"]["source_snapshot_sha256"] = canonical_sha256(
+            WorkflowFacts.model_validate(source["facts"])
+        )
+        case = WorkflowCaseInput.model_validate(source)
     result = await execute_case(
         case,
         tmp_path,
@@ -92,6 +119,17 @@ async def test_actual_graph_from_source_only_stops_at_human_review(tmp_path: Pat
     assert snapshot["passages"][0]["document_id"] == "EVAL1-GUIDE"
     assert snapshot["passages"][0]["excerpt"]
     assert result["public_state"]["approved"] is False
+    recommendation = next(
+        row for row in result["public_state"]["alternatives"] if row["recommended"]
+    )
+    assert recommendation["weather_window_id"] == ("EVAL1-WEATHER" if farm_authorized else None)
+    weather_counts = [
+        call["result_count"]
+        for event in result["executions"]
+        for call in event["tool_calls"]
+        if call["name"] == "query_weather"
+    ]
+    assert weather_counts == [int(farm_authorized)] * 2
 
 
 @pytest.mark.asyncio
@@ -137,7 +175,7 @@ async def test_real_provider_gate_rolls_back_but_preserves_public_candidate_and_
             ],
         )
 
-    observer, limits = PublicCallObserver(), budget()
+    observer, limits = PublicCallObserver(), budget(require_case_scope=True)
     monkeypatch.setattr(litellm, "acompletion", observer.wrap(limits.wrap_completion(transport)))
     monkeypatch.setattr(
         workflow,
@@ -171,6 +209,12 @@ async def test_real_provider_gate_rolls_back_but_preserves_public_candidate_and_
     assert "diagnosis" not in result["public_state"]
     assert limits.snapshot()["known_cost_subtotal"] == "0.00015"
     assert limits.snapshot()["requests"] == 1
+    receipt = limits.snapshot()["receipts"][0]
+    assert receipt["case_id"] == result["case_id"]
+    assert receipt["input_case_sha256"] == result["input_sha256"]
+    assert result["budget_after_case"]["requests"] == 1
+    assert result["budget_after_case"]["receipt_prefix_sha256"] == receipt_prefix_sha256([receipt])
+    assert "receipts" not in result["budget_after_case"]
     if candidate_kind == "malformed":
         assert result["provider_calls"][0]["public_output"] is None
         assert result["provider_calls"][0]["output_status"] == "invalid_schema"
@@ -194,8 +238,6 @@ async def test_failed_case_does_not_disappear_or_stop_later_software_case(
     source["cases"][0]["facts"]["caller_scope"]["turbine_ids"] = []
     source["cases"][0]["facts"]["caller_scope"]["wind_farm_ids"] = []
     source["cases"][0]["facts"]["caller_scope"]["entity_ids"] = []
-    from windops_backend.operations.workflow_eval_contracts import WorkflowFacts, canonical_sha256
-
     source["cases"][0]["source"]["source_snapshot_sha256"] = canonical_sha256(
         WorkflowFacts.model_validate(source["cases"][0]["facts"])
     )
@@ -261,6 +303,12 @@ def test_parent_rejects_missing_worker_report_even_with_zero_exit(
     )
     assert result == (returncode or 2)
     assert not (output / "run.json").exists()
+    receipt = json.loads((output / "execution-receipt.json").read_bytes())
+    assert receipt["recorded_by"] == "workflow_eval_parent"
+    assert receipt["status"] == "worker_report_missing"
+    assert receipt["worker_returncode"] == returncode
+    assert receipt["parent_exit_code"] == result
+    assert receipt["worker_report"]["sha256"] is None
     assert json.loads(failure.read_bytes()) == (
         worker_failure
         if failure_written
@@ -290,7 +338,11 @@ def test_source_only_cli_subprocess_freezes_inputs_without_labels(tmp_path: Path
             "--output",
             str(output),
         ],
-        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+            "WINDOPS_LITELLM_MINIMUM_DIAGNOSIS_CONFIDENCE": "0.73",
+        },
         capture_output=True,
         text=True,
         timeout=60,
@@ -299,10 +351,24 @@ def test_source_only_cli_subprocess_freezes_inputs_without_labels(tmp_path: Path
     assert completed.returncode == 0, completed.stderr
     report = json.loads((output / "run.json").read_text(encoding="utf-8"))
     assert report["mode"] == "software"
+    settings = report["settings_evidence"]
+    assert settings["effective"]["scoring_diagnosis_minimum_confidence"] == 0.5
+    assert settings["effective"]["provider_reasoning"] is None
+    assert settings["configured_reference"]["minimum_diagnosis_confidence"] == 0.73
+    assert settings["reference_relation"] == "evaluator_below_reference"
+    assert settings["measured_production_equivalence"] == "UNVERIFIED"
     assert report["budget"] is None
     assert len(report["cases"]) == 2
     assert (output / "inputs.json").read_bytes() == inputs.read_bytes()
     assert not list(output.rglob("*label*"))
+    receipt = json.loads((output / "execution-receipt.json").read_bytes())
+    assert receipt["status"] == "completed"
+    assert receipt["parent_exit_code"] == receipt["worker_returncode"] == 0
+    assert receipt["worker_report"] == {
+        "sha256": hashlib.sha256((output / "run.json").read_bytes()).hexdigest(),
+        "artifact_status": "identity_and_structure_verified",
+        "execution_outcome": "all_cases_succeeded",
+    }
     assert all(row["status"] == "succeeded" for row in report["cases"])
 
 

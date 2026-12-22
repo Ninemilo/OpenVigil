@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from release_scan_fixtures import trivy_image_scan
+from test_release_gate import _sites_runtime_response
 from windops_backend.operations.release_evidence import (
     ReleaseEvidenceError,
     assemble_release_manifest,
@@ -22,7 +23,7 @@ from windops_backend.operations.release_gate import (
 )
 
 
-def _record_all(root: Path) -> tuple[str, str, str, str]:
+def _record_all(root: Path, *, sites_image_digest: str | None = None) -> tuple[str, str, str, str]:
     release_id = "windops-2026.09.04-rc1"
     commit_sha = "a" * 40
     image_digest = "sha256:" + "b" * 64
@@ -31,11 +32,13 @@ def _record_all(root: Path) -> tuple[str, str, str, str]:
     for gate in REQUIRED_RELEASE_GATES:
         artifact = root / "artifacts" / f"{gate}.json"
         artifact.parent.mkdir(parents=True, exist_ok=True)
-        raw = (
-            trivy_image_scan(release_id, commit_sha, image_digest)
-            if gate == "image_scan"
-            else {"gate": gate, "result": "passed"}
-        )
+        raw: dict[str, object] = {"gate": gate, "result": "passed"}
+        if gate == "image_scan":
+            raw = trivy_image_scan(release_id, commit_sha, image_digest)
+        elif gate == "sites_postdeploy":
+            raw = _sites_runtime_response(
+                release_id, commit_sha, sites_image_digest or image_digest
+            )
         artifact.write_text(json.dumps(raw), encoding="utf-8")
         relative = artifact.relative_to(root).as_posix()
         record_gate_report(
@@ -78,6 +81,13 @@ def test_evidence_builder_assembles_then_only_gate_writes_qualification(tmp_path
     assert qualification["evidence_set_id"] == evidence_set_id
     with pytest.raises(ValueError, match="already exists"):
         _write_qualification(root / QUALIFICATION_NAME, result)
+
+
+def test_recording_rejects_sites_runtime_from_another_image(tmp_path: Path) -> None:
+    root = tmp_path / "stale-sites-runtime"
+    with pytest.raises(ReleaseEvidenceError, match="Sites /api/runtime release identity"):
+        _record_all(root, sites_image_digest="sha256:" + "d" * 64)
+    assert not (root / "reports" / "sites_postdeploy.json").exists()
 
 
 def test_evidence_builder_rejects_missing_checks_and_wrong_identity(tmp_path: Path) -> None:

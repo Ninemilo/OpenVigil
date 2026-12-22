@@ -25,3 +25,11 @@ approvals, agent executions, or embeddings. Each case requires a fresh owned
 business database; SQLite tests verify import behavior only. Real PostgreSQL,
 embedding-provider retrieval, expert labels, and field accuracy need their own
 execution evidence.
+
+`matrix-inputs.json` and `matrix-labels.json` add five separately frozen
+software cases. They cover combined bearing signals, missing gearbox
+observations, an authorized but inapplicable manual, a different tenant's
+document, and missing resources and weather. Run the matrix test from the
+backend directory with `python -m pytest tests/test_workflow_eval_matrix.py`.
+It exercises the SQL and workflow path with a controlled in-process transport.
+The original two cases still characterize the deterministic CLI baseline.

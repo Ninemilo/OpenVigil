@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 from sqlalchemy import select
@@ -36,7 +36,7 @@ async def _iter_bounded_scalar_rows[ProjectionRow](
     budget: _ProjectionBudget,
     key_column: Any | None = None,
     key_attribute: str | None = None,
-) -> AsyncIterator[ProjectionRow]:
+) -> AsyncGenerator[ProjectionRow, None]:
     last_key: object | None = None
     while True:
         page_statement = statement
@@ -67,8 +67,8 @@ async def _iter_bounded_scalar_rows[ProjectionRow](
             for row in page_rows:
                 yield row
         finally:
-            budget.reserve_memory(-partition_bytes)
-            budget.check_actual_memory()
+            budget.release_memory(partition_bytes)
+        budget.check_actual_memory()
         if key_column is None or key_attribute is None or len(page_rows) < budget.limits.batch_size:
             break
         last_key = getattr(page_rows[-1], key_attribute)
@@ -78,7 +78,7 @@ async def _iter_bounded_sensor_rows(
     session: AsyncSession,
     *,
     budget: _ProjectionBudget,
-) -> AsyncIterator[tuple[str, str, str]]:
+) -> AsyncGenerator[tuple[str, str, str], None]:
     statement = (
         select(ScadaSample.turbine_id, ScadaSample.variable, ScadaSample.unit)
         .distinct()
@@ -100,7 +100,7 @@ async def _iter_bounded_sensor_rows(
                 for row in partition:
                     yield (str(row[0]), str(row[1]), str(row[2]))
             finally:
-                budget.reserve_memory(-partition_bytes)
-                budget.check_actual_memory()
+                budget.release_memory(partition_bytes)
+            budget.check_actual_memory()
     finally:
         await stream.close()

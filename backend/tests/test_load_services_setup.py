@@ -37,7 +37,7 @@ def test_setup_uses_actual_unique_migration_head_and_explicit_script_directory(m
     monkeypatch.setattr(sys, "path", sys.path.copy())
     heads = ScriptDirectory.from_config(config).get_heads()
     assert Path(sys.path[0]) == setup.ROOT / "backend/src"
-    assert heads == ["0033_knowledge_numeric_review"]
+    assert heads == ["0035_alarm_unassigned_rule"]
 
 
 @pytest.mark.parametrize("case", ["fresh", "existing", "creation_lost"])

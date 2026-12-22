@@ -1,7 +1,7 @@
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -11,6 +11,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from windops_backend.alarm_grouping_contract import MAIN_BEARING_VARIABLE, AlarmGroupingRule
 from windops_backend.config import TelemetrySourcePolicy
 from windops_backend.enums import AlarmSeverity, MissionStatus, TurbineStatus
 from windops_backend.errors import IdempotencyConflictError, NotFoundError
@@ -30,6 +31,12 @@ from windops_backend.outbox_commands import (
     enqueue_mission_analysis,
 )
 from windops_backend.schemas import IngestResult, ScadaSampleIn
+from windops_backend.services.alarm_grouping import (
+    decide_alarm_group,
+    lock_grouping_scope,
+    record_group_member,
+    resolve_grouped_alarm,
+)
 from windops_backend.services.events import append_domain_event
 
 
@@ -82,7 +89,7 @@ def _is_main_bearing_anomaly(sample: ScadaSampleIn) -> bool:
         anomaly_score = 0.0
     return (
         sample.quality == "good"
-        and sample.variable == "main_bearing_vibration_rms"
+        and sample.variable == MAIN_BEARING_VARIABLE
         and (sample.value >= 4.5 or anomaly_score >= 0.8)
     )
 
@@ -273,10 +280,20 @@ async def ingest_sample(
     *,
     source_id: str = "scada-default",
     policy: TelemetrySourcePolicy | None = None,
+    grouping_rule: AlarmGroupingRule | None = None,
 ) -> IngestResult:
     turbine = await session.get(Turbine, sample.turbine_id)
     if turbine is None:
         raise NotFoundError(f"turbine {sample.turbine_id} was not found")
+    if (
+        grouping_rule is not None
+        and grouping_rule.wind_farm_id == turbine.wind_farm_id
+        and sample.variable == MAIN_BEARING_VARIABLE
+        and sample.quality == "good"
+    ):
+        await lock_grouping_scope(session, sample.turbine_id)
+    else:
+        grouping_rule = None
 
     resolved_policy = policy or TelemetrySourcePolicy(
         display_name="Default normalized SCADA source",
@@ -315,9 +332,11 @@ async def ingest_sample(
         )
         mission_id = None
         if alarm is not None:
-            mission_id = await session.scalar(
-                select(Mission.id).where(Mission.alarm_id == alarm.id)
-            )
+            primary = await resolve_grouped_alarm(session, alarm)
+            if primary is not None:
+                mission_id = await session.scalar(
+                    select(Mission.id).where(Mission.alarm_id == primary.id)
+                )
         return IngestResult(
             source_event_id=sample.source_event_id,
             disposition="duplicate",
@@ -407,7 +426,23 @@ async def ingest_sample(
         },
     )
     await session.flush()
-    if not _is_main_bearing_anomaly(sample):
+    is_alarm = _is_main_bearing_anomaly(sample)
+    decision = (
+        await decide_alarm_group(
+            session,
+            turbine,
+            sample,
+            source_id=source_id,
+            is_alarm=is_alarm,
+            is_late=is_late,
+            policy=grouping_rule,
+        )
+        if grouping_rule is not None
+        else None
+    )
+    if not is_alarm:
+        if grouping_rule is not None:
+            await session.flush()
         return IngestResult(
             source_event_id=sample.source_event_id,
             disposition="accepted",
@@ -415,7 +450,6 @@ async def ingest_sample(
         )
 
     alarm_id = f"ALARM-{uuid4().hex[:12].upper()}"
-    mission_id = f"MISSION-{datetime.now(UTC):%Y%m%d}-{uuid4().hex[:6].upper()}"
     alarm = Alarm(
         id=alarm_id,
         turbine_id=sample.turbine_id,
@@ -423,7 +457,11 @@ async def ingest_sample(
         code="MB-VIB-RMS-HIGH",
         subsystem="main_bearing",
         title=f"{sample.turbine_id} main-bearing vibration RMS sustained high",
-        severity=AlarmSeverity.MAJOR.value,
+        severity=(
+            decision.severity
+            if decision is not None and decision.rule.mode == "grouped"
+            else AlarmSeverity.MAJOR.value
+        ),
         triggered_at=sample.observed_at,
         evidence={
             "variable": sample.variable,
@@ -436,6 +474,43 @@ async def ingest_sample(
             "attributes": sample.attributes,
         },
     )
+    session.add(alarm)
+    if decision is not None:
+        # Group and member foreign keys reference this raw alarm in the same transaction.
+        await session.flush([alarm])
+    group = (
+        await record_group_member(
+            session,
+            decision,
+            alarm,
+            source_event_id=sample.source_event_id,
+            received_at=received_at,
+        )
+        if decision is not None
+        else None
+    )
+    if decision is not None and not decision.follows_legacy_mission_path:
+        alarm.ai_status = "associated" if group is not None else "unprocessed"
+        existing_mission_id = (
+            await session.scalar(
+                select(Mission.id).where(Mission.alarm_id == group.primary_alarm_id)
+            )
+            if group is not None
+            else None
+        )
+        # Group identities and shared mission links are returned through scoped group reads.
+        _append_ingested_alarm_event(session, alarm, None)
+        await session.flush()
+        return IngestResult(
+            source_event_id=sample.source_event_id,
+            disposition="accepted",
+            late=is_late,
+            reason_code=decision.reason if group is None else None,
+            alarm_id=alarm_id,
+            mission_id=existing_mission_id,
+        )
+
+    mission_id = f"MISSION-{datetime.now(UTC):%Y%m%d}-{uuid4().hex[:6].upper()}"
     mission = Mission(
         id=mission_id,
         alarm_id=alarm_id,
@@ -452,7 +527,7 @@ async def ingest_sample(
             }
         },
     )
-    session.add_all([alarm, mission])
+    session.add(mission)
     enqueue_mission_analysis(session, mission_id)
     enqueue_knowledge_graph_projection(
         session,
@@ -460,20 +535,7 @@ async def ingest_sample(
         aggregate_id=alarm_id,
         reason="anomaly-ingested",
     )
-    append_domain_event(
-        session,
-        event_type="alarm.opened",
-        aggregate_type="alarm",
-        aggregate_id=alarm_id,
-        payload={
-            "alarm_id": alarm_id,
-            "mission_id": mission_id,
-            "turbine_id": sample.turbine_id,
-            "code": alarm.code,
-            "severity": alarm.severity,
-            "triggered_at": sample.observed_at.isoformat(),
-        },
-    )
+    _append_ingested_alarm_event(session, alarm, mission_id)
     append_domain_event(
         session,
         event_type="mission.detected",
@@ -506,6 +568,25 @@ async def ingest_sample(
         late=is_late,
         alarm_id=alarm_id,
         mission_id=mission_id,
+    )
+
+
+def _append_ingested_alarm_event(
+    session: AsyncSession, alarm: Alarm, mission_id: str | None
+) -> None:
+    append_domain_event(
+        session,
+        event_type="alarm.opened",
+        aggregate_type="alarm",
+        aggregate_id=alarm.id,
+        payload={
+            "alarm_id": alarm.id,
+            "mission_id": mission_id,
+            "turbine_id": alarm.turbine_id,
+            "code": alarm.code,
+            "severity": alarm.severity,
+            "triggered_at": alarm.triggered_at.isoformat(),
+        },
     )
 
 
@@ -695,6 +776,7 @@ async def ingest_samples(
     *,
     source_id: str = "scada-default",
     policy: TelemetrySourcePolicy | None = None,
+    grouping_rules: Mapping[str, AlarmGroupingRule] | None = None,
 ) -> list[IngestResult]:
     """Ingest a request batch while preserving the single-sample contract."""
 
@@ -705,12 +787,24 @@ async def ingest_samples(
     )
     bind = session.bind
     dialect = bind.dialect.name if bind is not None else "unknown"
+    rules = grouping_rules or {}
+    grouped_turbines = {
+        sample.turbine_id
+        for sample in samples
+        if sample.turbine_id in rules
+        and sample.variable == MAIN_BEARING_VARIABLE
+        and sample.quality == "good"
+    }
+    if len(samples) > 1:
+        for turbine_id in sorted(grouped_turbines):
+            await lock_grouping_scope(session, turbine_id)
     source_event_ids = [sample.source_event_id for sample in samples]
     can_batch = (
         dialect == "postgresql"
         and len(samples) > 1
         and len(set(source_event_ids)) == len(source_event_ids)
         and not any(_is_main_bearing_anomaly(sample) for sample in samples)
+        and not grouped_turbines
     )
     if can_batch:
         return await _ingest_postgres_accepted_batch(
@@ -725,6 +819,7 @@ async def ingest_samples(
             sample,
             source_id=source_id,
             policy=resolved_policy,
+            grouping_rule=rules.get(sample.turbine_id),
         )
         for sample in samples
     ]

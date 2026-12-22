@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from windops_backend.access_control import ensure_work_order_task_access
 from windops_backend.api.deps import (
     Principal,
     _drain_or_dispatch_graph_projection_events,
@@ -24,21 +25,28 @@ from windops_backend.models import (
     WorkOrder,
     WorkOrderTask,
 )
-from windops_backend.schemas import (
-    ArtifactUploadRequest,
-    EamWorkOrderStatusUpdate,
-    TaskCompletionRequest,
-    WorkOrderScheduleUpdateRequest,
+from windops_backend.schema_field_evidence import (
+    FieldArtifactUploadRequest,
+    FieldTaskCompletionRequest,
 )
+from windops_backend.schemas import EamWorkOrderStatusUpdate, WorkOrderScheduleUpdateRequest
 from windops_backend.services.eam import record_eam_status
 from windops_backend.services.idempotency import execute_idempotent_command
 from windops_backend.services.platform_governance import (
     update_work_order_schedule,
 )
-from windops_backend.services.workorders import complete_task
+from windops_backend.services.workorders import complete_task, ensure_current_task_schema
 from windops_backend.storage import ArtifactVerifier
 
 router = APIRouter()
+
+
+def _field_request_identity(
+    payload: FieldTaskCompletionRequest | FieldArtifactUploadRequest,
+) -> dict[str, Any]:
+    # Existing v1 receipts were hashed before the optional schema guard was added.
+    exclude = {"expected_schema_version"} if payload.expected_schema_version is None else None
+    return payload.model_dump(mode="json", exclude=exclude)
 
 
 @router.get("/work-orders", tags=["work-orders"])
@@ -300,7 +308,7 @@ async def update_eam_work_order_status(
 async def complete_work_order_task(
     work_order_id: str,
     task_id: str,
-    payload: TaskCompletionRequest,
+    payload: FieldTaskCompletionRequest,
     request: Request,
     response: Response,
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=8, max_length=128),
@@ -309,11 +317,19 @@ async def complete_work_order_task(
     artifact_verifier: ArtifactVerifier = Depends(get_artifact_verifier),
     principal: Principal = Depends(require_roles("field_technician")),
 ) -> dict[str, Any]:
+    await ensure_work_order_task_access(
+        session, principal.graph_access_policy(), work_order_id, task_id
+    )
     trusted_payload = payload.model_copy(update={"completed_by": principal.subject})
 
     async def operation() -> dict[str, Any]:
         return await complete_task(
-            session, work_order_id, task_id, trusted_payload, artifact_verifier
+            session,
+            work_order_id,
+            task_id,
+            trusted_payload,
+            artifact_verifier,
+            expected_schema_version=trusted_payload.expected_schema_version,
         )
 
     result, replayed = await execute_idempotent_command(
@@ -322,13 +338,16 @@ async def complete_work_order_task(
         command_type="work-order.task.complete.v1",
         target=f"{work_order_id}:{task_id}",
         idempotency_key=idempotency_key,
-        payload=trusted_payload,
+        payload=_field_request_identity(trusted_payload),
         status_code=status.HTTP_200_OK,
         operation=operation,
     )
     await session.commit()
     await _drain_or_dispatch_graph_projection_events(request, settings)
     response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
+    result.setdefault("work_order_id", work_order_id)
+    if result.get("already_completed") is False and "schema_version" not in result:
+        result["schema_version"] = result["evidence"]["measurement"]["schema_version"]
     return result
 
 
@@ -339,7 +358,7 @@ async def complete_work_order_task(
 async def presign_field_artifact(
     work_order_id: str,
     task_id: str,
-    payload: ArtifactUploadRequest,
+    payload: FieldArtifactUploadRequest,
     response: Response,
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=8, max_length=128),
     session: AsyncSession = Depends(get_session),
@@ -347,17 +366,23 @@ async def presign_field_artifact(
     artifact_verifier: ArtifactVerifier = Depends(get_artifact_verifier),
     principal: Principal = Depends(require_roles("field_technician")),
 ) -> dict[str, Any]:
+    await ensure_work_order_task_access(
+        session, principal.graph_access_policy(), work_order_id, task_id
+    )
+    # Check current state under the completion lock before returning any upload grant.
+    work_order = await session.scalar(
+        select(WorkOrder).where(WorkOrder.id == work_order_id).with_for_update()
+    )
+    if work_order is None:
+        raise NotFoundError(f"work order {work_order_id} was not found")
+    task = await session.get(WorkOrderTask, task_id)
+    if task is None or task.work_order_id != work_order_id:
+        raise NotFoundError(f"task {task_id} was not found in {work_order_id}")
+    ensure_current_task_schema(task, payload.expected_schema_version)
+    if task.status == "completed" or work_order.status == "completed":
+        raise InvalidTransitionError("completed field tasks cannot accept replacement artifacts")
+
     async def operation() -> dict[str, Any]:
-        work_order = await session.get(WorkOrder, work_order_id)
-        if work_order is None:
-            raise NotFoundError(f"work order {work_order_id} was not found")
-        task = await session.get(WorkOrderTask, task_id)
-        if task is None or task.work_order_id != work_order_id:
-            raise NotFoundError(f"task {task_id} was not found in {work_order_id}")
-        if task.status == "completed" or work_order.status == "completed":
-            raise InvalidTransitionError(
-                "completed field tasks cannot accept replacement artifacts"
-            )
         try:
             upload = await artifact_verifier.create_upload(
                 bucket=settings.minio_field_evidence_bucket,
@@ -382,7 +407,7 @@ async def presign_field_artifact(
         command_type="work-order.task-artifact.presign.v1",
         target=f"{work_order_id}:{task_id}",
         idempotency_key=idempotency_key,
-        payload=payload,
+        payload=_field_request_identity(payload),
         status_code=status.HTTP_200_OK,
         operation=operation,
     )

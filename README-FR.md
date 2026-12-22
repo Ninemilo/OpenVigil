@@ -103,7 +103,7 @@ alembic upgrade head
 windops-reference-import --reference-pack wt023
 ```
 
-L’unique tête de migration actuelle est `0033_knowledge_numeric_review`. Depuis `backend/`, exécutez `python scripts/verify_migration_head.py` pour vérifier le graphe de migration et les déclarations documentées.
+L’unique tête de migration actuelle est `0035_alarm_unassigned_rule`. Depuis `backend/`, exécutez `python scripts/verify_migration_head.py` pour vérifier le graphe de migration et les déclarations documentées.
 
 L’import de référence demande la clé `operations_manager`. Démarrez ensuite le relais outbox, le worker Dramatiq, le worker d’audit des lectures et l’API dans quatre terminaux distincts :
 

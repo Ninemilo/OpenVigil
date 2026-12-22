@@ -402,6 +402,63 @@ def _verify_image_scan_raw(
             raise ValueError("raw image scan is not bound to the immutable release digest")
 
 
+def _verify_sites_runtime_raw(
+    root: Path,
+    release: dict[str, Any],
+    checks: list[dict[str, Any]],
+    artifacts: list[dict[str, Any]],
+) -> None:
+    runtime_paths = next(
+        check["artifact_paths"] for check in checks if check["id"] == "runtime_release_identity"
+    )
+    expected = {
+        "releaseId": release["release_id"],
+        "commitSha": release["commit_sha"],
+        "imageDigest": release["image_digest"],
+    }
+    observed_runtime = False
+    for artifact in artifacts:
+        if (
+            artifact["path"] not in runtime_paths
+            or artifact["media_type"].split(";", 1)[0].strip().lower() != "application/json"
+        ):
+            continue
+        path = _safe_report_path(root, artifact["path"])
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Sites /api/runtime evidence must be valid UTF-8 JSON") from exc
+        data = raw.get("data") if isinstance(raw, dict) else None
+        if not isinstance(data, dict) or "runtimeMode" not in data:
+            continue
+        observed_runtime = True
+        backend = data.get("backend")
+        identity = backend.get("release") if isinstance(backend, dict) else None
+        if not isinstance(identity, dict) or any(
+            identity.get(key) != value for key, value in expected.items()
+        ):
+            raise ValueError("Sites /api/runtime release identity differs from the candidate")
+        if (
+            data["runtimeMode"] != "production"
+            or data.get("productionReady") is not True
+            or data.get("fixtureFallbackAllowed") is not False
+            or "error" not in raw
+            or raw["error"] is not None
+        ):
+            raise ValueError("Sites /api/runtime did not confirm production readiness")
+    if not observed_runtime:
+        raise ValueError(
+            "runtime_release_identity must cite a raw Sites /api/runtime JSON response"
+        )
+
+
+def _verify_gate_raw_artifacts(root: Path, gate: str, report: dict[str, Any]) -> None:
+    if gate == "image_scan":
+        _verify_image_scan_raw(root, report["release"], report["checks"])
+    elif gate == "sites_postdeploy":
+        _verify_sites_runtime_raw(root, report["release"], report["checks"], report["artifacts"])
+
+
 def _verify_gate_report(
     root: Path,
     report_path: Path,
@@ -477,8 +534,7 @@ def _verify_gate_report(
         raise ValueError(f"{gate} gate report approver does not match the manifest")
     if approval["approval_reference"] != evidence_item["approval_reference"]:
         raise ValueError(f"{gate} gate report approval reference does not match the manifest")
-    if gate == "image_scan":
-        _verify_image_scan_raw(root, release, cast(list[dict[str, Any]], report["checks"]))
+    _verify_gate_raw_artifacts(root, gate, report)
 
 
 def verify_release_evidence(evidence_dir: Path) -> dict[str, Any]:

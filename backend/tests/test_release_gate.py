@@ -20,6 +20,28 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _sites_runtime_response(
+    release_id: str, commit_sha: str, image_digest: str
+) -> dict[str, object]:
+    return {
+        "data": {
+            "runtimeMode": "production",
+            "backendAuthentication": "sites_delegation",
+            "productionReady": True,
+            "fixtureFallbackAllowed": False,
+            "backend": {
+                "release": {
+                    "releaseId": release_id,
+                    "commitSha": commit_sha,
+                    "imageDigest": image_digest,
+                }
+            },
+        },
+        "error": None,
+        "meta": {"readOnly": True, "secretsRedacted": True},
+    }
+
+
 def _bundle(root: Path) -> Path:
     root.mkdir()
     now = datetime.now(UTC).isoformat()
@@ -35,14 +57,17 @@ def _bundle(root: Path) -> Path:
     for gate in sorted(REQUIRED_RELEASE_GATES):
         artifact = root / "artifacts" / f"{gate}.json"
         artifact.parent.mkdir(exist_ok=True)
+        raw: dict[str, object] = {"gate": gate, "raw_result": "passed"}
+        if gate == "image_scan":
+            raw = trivy_image_scan(
+                release["release_id"], release["commit_sha"], release["image_digest"]
+            )
+        elif gate == "sites_postdeploy":
+            raw = _sites_runtime_response(
+                release["release_id"], release["commit_sha"], release["image_digest"]
+            )
         artifact.write_text(
-            json.dumps(
-                trivy_image_scan(
-                    release["release_id"], release["commit_sha"], release["image_digest"]
-                )
-                if gate == "image_scan"
-                else {"gate": gate, "raw_result": "passed"}
-            ),
+            json.dumps(raw),
             encoding="utf-8",
         )
         artifact_path = artifact.relative_to(root).as_posix()
@@ -134,6 +159,87 @@ def _refresh_image_scan_artifact(root: Path) -> None:
     report["artifacts"][0]["sha256"] = _sha256(root / "artifacts" / "image_scan.json")
     report_path.write_text(json.dumps(report), encoding="utf-8")
     _refresh_report_digest(root, "image_scan")
+
+
+def _replace_sites_runtime_artifact(root: Path, raw: bytes) -> None:
+    raw_path = root / "artifacts" / "sites_postdeploy.json"
+    raw_path.write_bytes(raw)
+    report_path = root / "reports" / "sites_postdeploy.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["artifacts"][0]["sha256"] = _sha256(raw_path)
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    _refresh_report_digest(root, "sites_postdeploy")
+
+
+@pytest.mark.parametrize(
+    ("field", "observed"),
+    [
+        ("releaseId", "previous-release"),
+        ("commitSha", "c" * 40),
+        ("imageDigest", "sha256:" + "d" * 64),
+    ],
+)
+def test_release_gate_rejects_stale_sites_runtime_even_with_current_wrapper(
+    tmp_path: Path, field: str, observed: str
+) -> None:
+    root = _bundle(tmp_path / "stale-sites-runtime")
+    raw_path = root / "artifacts" / "sites_postdeploy.json"
+    raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    raw["data"]["backend"]["release"][field] = observed
+    _replace_sites_runtime_artifact(root, json.dumps(raw).encode("utf-8"))
+    with pytest.raises(ValueError, match="Sites /api/runtime release identity"):
+        verify_release_evidence(root)
+
+
+@pytest.mark.parametrize(
+    ("field", "observed"),
+    [
+        ("runtimeMode", "demo"),
+        ("productionReady", False),
+        ("fixtureFallbackAllowed", True),
+    ],
+)
+def test_release_gate_requires_sites_production_readiness(
+    tmp_path: Path, field: str, observed: str | bool
+) -> None:
+    root = _bundle(tmp_path / "sites-runtime-not-ready")
+    raw = json.loads((root / "artifacts" / "sites_postdeploy.json").read_text(encoding="utf-8"))
+    raw["data"][field] = observed
+    _replace_sites_runtime_artifact(root, json.dumps(raw).encode("utf-8"))
+    with pytest.raises(ValueError, match="Sites /api/runtime did not confirm production readiness"):
+        verify_release_evidence(root)
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        (b'{"status":"passed"}', "must cite a raw Sites /api/runtime JSON response"),
+        (b"invalid JSON", "Sites /api/runtime evidence must be valid UTF-8 JSON"),
+    ],
+)
+def test_release_gate_requires_raw_sites_body(tmp_path: Path, raw: bytes, message: str) -> None:
+    root = _bundle(tmp_path / "sites-runtime-absent")
+    _replace_sites_runtime_artifact(root, raw)
+    with pytest.raises(ValueError, match=message):
+        verify_release_evidence(root)
+
+
+def test_sites_runtime_check_can_include_supplementary_evidence(tmp_path: Path) -> None:
+    root = _bundle(tmp_path / "sites-runtime-with-extra")
+    log_path = root / "artifacts" / "sites-headers.txt"
+    log_path.write_text("HTTP/2 200", encoding="utf-8")
+    artifact_path = log_path.relative_to(root).as_posix()
+    report_path = root / "reports" / "sites_postdeploy.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["artifacts"].append(
+        {"path": artifact_path, "sha256": _sha256(log_path), "media_type": "text/plain"}
+    )
+    report["artifacts"][0]["media_type"] = "application/json; charset=utf-8"
+    check = next(check for check in report["checks"] if check["id"] == "runtime_release_identity")
+    check["artifact_paths"].append(artifact_path)
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    _refresh_report_digest(root, "sites_postdeploy")
+    assert verify_release_evidence(root)["status"] == "verified"
 
 
 @pytest.mark.parametrize("finding_type", ["Vulnerabilities", "Secrets"])

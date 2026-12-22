@@ -78,8 +78,12 @@ class _MemoryCounters(ctypes.Structure):
 
 
 def _read_windows(pid: int) -> ProcessSample:
-    kernel: Any = ctypes.WinDLL("kernel32", use_last_error=True)
-    psapi: Any = ctypes.WinDLL("psapi", use_last_error=True)
+    loader = getattr(ctypes, "WinDLL", None)
+    get_error = getattr(ctypes, "get_last_error", None)
+    if not callable(loader) or not callable(get_error):
+        raise ResourceObservationError("PROCESS_PLATFORM_UNSUPPORTED", pid)
+    kernel: Any = loader("kernel32", use_last_error=True)
+    psapi: Any = loader("psapi", use_last_error=True)
     kernel.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
     kernel.OpenProcess.restype = ctypes.c_void_p
     kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
@@ -95,7 +99,7 @@ def _read_windows(pid: int) -> ProcessSample:
     # Query-only handle: never request mutation/termination rights.
     handle = kernel.OpenProcess(0x1000, False, pid)
     if not handle:
-        error = ctypes.get_last_error()
+        error = int(get_error())
         code = "PROCESS_PERMISSION_DENIED" if error == 5 else "PROCESS_READ_FAILED"
         if error == 87:
             code = "PROCESS_MISSING"
@@ -109,7 +113,7 @@ def _read_windows(pid: int) -> ProcessSample:
             ctypes.byref(system),
             ctypes.byref(user),
         ):
-            error = ctypes.get_last_error()
+            error = int(get_error())
             raise ResourceObservationError(
                 "PROCESS_PERMISSION_DENIED" if error == 5 else "PROCESS_READ_FAILED",
                 pid,
@@ -127,7 +131,7 @@ def _read_windows(pid: int) -> ProcessSample:
             else:
                 issues = (ResourceIssue("RSS_UNAVAILABLE"),)
         else:
-            error = ctypes.get_last_error()
+            error = int(get_error())
             issues = (
                 ResourceIssue("RSS_PERMISSION_DENIED" if error == 5 else "RSS_UNAVAILABLE", error),
             )
@@ -141,9 +145,7 @@ def _read_windows(pid: int) -> ProcessSample:
         )
     finally:
         if not kernel.CloseHandle(handle):
-            raise ResourceObservationError(
-                "PROCESS_HANDLE_CLOSE_FAILED", pid, ctypes.get_last_error()
-            )
+            raise ResourceObservationError("PROCESS_HANDLE_CLOSE_FAILED", pid, int(get_error()))
 
 
 def _linux_stat(pid: int, proc_root: Path) -> tuple[str, int, int]:

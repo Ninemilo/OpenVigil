@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 import {
   expect,
+  test,
   type APIRequestContext,
   type BrowserContext,
   type Page,
@@ -45,12 +47,34 @@ async function captureCommand(
 }
 
 async function openReview(page: Page, passage: ReviewPassage) {
-  await page.goto(
+  let navigation = await page.goto(
     `/knowledge?document=${encodeURIComponent(passage.document_id)}&passage=${encodeURIComponent(passage.passage_id)}`,
+    { timeout: 15_000 },
   );
+  if (navigation?.status() === 503) {
+    const [gateCode] = await page.locator('[data-session-gate="503"] .code').allTextContents();
+    if (gateCode === "READ_AUDIT_UNAVAILABLE · HTTP 503") {
+      await setTimeout(1_000);
+      navigation = await page.reload({ timeout: 15_000 });
+      await test.info().attach("document-audit-navigation-recovery", {
+        body: JSON.stringify({ rejected: gateCode, retryStatus: navigation?.status() ?? null }),
+        contentType: "application/json",
+      });
+    }
+  }
+  expect(navigation?.status(), "Document review navigation HTTP status").toBe(200);
+  expect(new URL(page.url()).pathname).toBe("/knowledge");
   const drawer = page.getByRole("dialog");
-  await drawer.getByRole("button", { name: "对照原件", exact: true }).first().click();
-  const comparison = drawer.getByRole("region", { name: "原件与解析结果对照" });
+  const citedPassage = drawer.getByRole("article").filter({
+    has: page.getByText(/ · 当前引用$/),
+  });
+  await expect(citedPassage.getByText(passage.text, { exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  await citedPassage
+    .getByRole("button", { name: "对照原件", exact: true })
+    .click({ timeout: 15_000 });
+  const comparison = citedPassage.getByRole("region", { name: "原件与解析结果对照" });
   const canvas = comparison.getByTestId("knowledge-pdf-canvas");
   await expect(canvas).toHaveAttribute("data-verified-source-sha256", passage.source_sha256);
   await expect(canvas).toHaveAttribute("data-pdf-page", "2");
@@ -82,7 +106,9 @@ export async function documentNumericReview(
   await addValue.click();
   await comparison.getByLabel("修正后数值", { exact: true }).fill("+123.40");
   await comparison.getByLabel("原单位", { exact: true }).fill("kN");
-  await comparison.getByLabel("修正后单位", { exact: true }).fill("kN");
+  const correctedUnit = comparison.getByLabel("修正后单位", { exact: true });
+  await expect(correctedUnit).toHaveJSProperty("readOnly", true);
+  await expect(correctedUnit).toHaveValue("kN");
   await comparison
     .getByLabel("提议说明", { exact: true })
     .fill("合成验收错误提议：用于验证独立复核会拒绝与原件不同的数值。");
@@ -117,7 +143,9 @@ export async function documentNumericReview(
     const review = await openReview(reviewerPage, passage);
     await review
       .getByLabel("复核说明", { exact: true })
-      .fill("对照合成PDF原件为+123.45，拒绝+123.40的错误修正；不作现场资格结论。");
+      .fill("对照合成PDF原件为+123.45，拒绝+123.40的错误修正；不作现场资格结论。", {
+        timeout: 15_000,
+      });
     const rejected = await captureCommand(reviewerPage, apiPath + "/decision", () =>
       review.getByRole("button", { name: "拒绝提议", exact: true }).click(),
     );
@@ -138,7 +166,7 @@ export async function documentNumericReview(
     const finalReview = await openReview(reviewerPage, passage);
     await finalReview
       .getByLabel("复核说明", { exact: true })
-      .fill("独立核对同一合成PDF原数值、正负号和单位；仅为软件测试原件。");
+      .fill("独立核对同一合成PDF原数值、正负号和单位；仅为软件测试原件。", { timeout: 15_000 });
     const approval = await captureCommand(reviewerPage, apiPath + "/decision", () =>
       finalReview.getByRole("button", { name: "批准数值复核", exact: true }).click(),
     );

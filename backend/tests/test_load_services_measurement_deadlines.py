@@ -377,11 +377,13 @@ async def test_preexisting_resource_cancel_starts_no_scheduler(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_last_scheduler_swallowing_deadline_cannot_hide_measured_overrun(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("elapsed_after_start", [0.09, 0.11], ids=["before-limit", "after-limit"])
+async def test_last_scheduler_swallowing_deadline_cannot_hide_timeout(
+    tmp_path, monkeypatch, elapsed_after_start
 ):
     run = measurement(tmp_path, ["queries"])
     cancelled = asyncio.Event()
+    measurement_clock = SimpleNamespace(now=1000.0)
 
     async def reads(**kwargs):
         started = time.perf_counter()
@@ -389,13 +391,17 @@ async def test_last_scheduler_swallowing_deadline_cannot_hide_measured_overrun(
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.set()
+            measurement_clock.now += elapsed_after_start
         return read_partial(run, time.perf_counter() - started)
 
+    monkeypatch.setattr(
+        execution, "time", SimpleNamespace(perf_counter=lambda: measurement_clock.now)
+    )
     monkeypatch.setattr(execution, "run_load", reads)
-    run.started = time.perf_counter() - 179.9
+    run.started = measurement_clock.now - 179.9
     await asyncio.wait_for(run.run(), 2)
     assert cancelled.is_set() and run.cancel.is_set()
-    assert run.report["measurement_elapsed_seconds"] >= run.profile.maximum_duration_seconds
+    assert run.report["measurement_elapsed_seconds"] == pytest.approx(179.9 + elapsed_after_start)
     assert {"measurement_deadline_exceeded", "read_workload_incomplete"} <= set(
         run.report["failure_codes"]
     )

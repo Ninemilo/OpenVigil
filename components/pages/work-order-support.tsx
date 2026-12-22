@@ -216,12 +216,6 @@ export const MAX_FIELD_ARTIFACT_BYTES = 50 * 1024 * 1024;
 
 export type SchemaProperty = Readonly<Record<string, unknown>>;
 
-export type ArtifactUploadGrant = {
-  artifact_uri: string;
-  upload_url: string;
-  required_headers: Readonly<Record<string, string>>;
-};
-
 export function recordValue(value: unknown): Readonly<Record<string, unknown>> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Readonly<Record<string, unknown>>)
@@ -242,9 +236,4 @@ export function fieldContentType(file: File): string | null {
       mp4: "video/mp4",
     }[extension ?? ""] ?? null
   );
-}
-
-export async function sha256Hex(file: File): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
 }

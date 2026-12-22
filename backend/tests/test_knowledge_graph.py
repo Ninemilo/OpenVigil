@@ -1,21 +1,31 @@
 from __future__ import annotations
 
+import asyncio
 import gc
 import tracemalloc
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import literal, select
 
+from windops_backend.knowledge_graph import projection_budget
 from windops_backend.knowledge_graph.domain import NodeType
 from windops_backend.knowledge_graph.projection import (
     ProjectionLimitExceeded,
     ProjectionLimits,
     build_knowledge_graph_snapshot,
+)
+from windops_backend.knowledge_graph.projection_budget import _ProjectionBudget
+from windops_backend.knowledge_graph.projection_rows import (
+    _iter_bounded_scalar_rows,
+    _iter_bounded_sensor_rows,
 )
 from windops_backend.knowledge_graph.service import KnowledgeGraphService
 from windops_backend.knowledge_graph.store import (
@@ -71,6 +81,59 @@ def valid_field_measurements() -> list[dict[str, Any]]:
             "turbine_health_score": 82,
         },
     ]
+
+
+@pytest.mark.parametrize("kind", ["scalar", "sensor"])
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_projection_row_cleanup_preserves_cancellation_and_active_deadline(
+    monkeypatch: pytest.MonkeyPatch, kind: str, cancel: bool
+) -> None:
+    now = 0.0
+    monkeypatch.setattr(projection_budget, "monotonic", lambda: now)
+    budget = _ProjectionBudget(ProjectionLimits(max_runtime_seconds=1))
+
+    async def partitions(_size: int) -> AsyncIterator[list[tuple[str, str, str]]]:
+        yield [("WT-023", "speed", "rpm")]
+
+    close = AsyncMock()
+    stream = SimpleNamespace(partitions=partitions, close=close)
+    session = SimpleNamespace(
+        stream_scalars=AsyncMock(return_value=stream), stream=AsyncMock(return_value=stream)
+    )
+    rows = (
+        _iter_bounded_scalar_rows(session, select(literal("row")), budget=budget)
+        if kind == "scalar"
+        else _iter_bounded_sensor_rows(session, budget=budget)
+    )
+    entered = asyncio.Event()
+    continue_read = asyncio.Event()
+
+    async def consume_rows() -> None:
+        async with aclosing(rows):
+            async for _ in rows:
+                entered.set()
+                await continue_read.wait()
+
+    task = asyncio.create_task(consume_rows())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert budget.estimated_memory_bytes > 0
+        now = 2.0
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            continue_read.set()
+            with pytest.raises(ProjectionLimitExceeded, match="runtime budget exceeded"):
+                await task
+        assert budget.estimated_memory_bytes == 0
+        close.assert_awaited_once()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        budget.close()
 
 
 @pytest.mark.asyncio

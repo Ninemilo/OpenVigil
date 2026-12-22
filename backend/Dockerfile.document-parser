@@ -6,9 +6,12 @@ FROM ${BACKEND_IMAGE} AS builder
 USER root
 WORKDIR /build
 COPY requirements.container.txt requirements.document-parser.txt ./
-RUN cmp /app/requirements.container.txt requirements.container.txt \
+# Keep verified downloads across BuildKit attempts without adding the cache to the image.
+RUN --mount=type=cache,id=windops-document-parser-pip,target=/root/.cache/pip,sharing=locked \
+    cmp /app/requirements.container.txt requirements.container.txt \
     && python -m venv /opt/document-parser \
-    && /opt/document-parser/bin/python -m pip install --require-hashes \
+    && env -u PIP_NO_CACHE_DIR /opt/document-parser/bin/python -m pip install --require-hashes \
+       --cache-dir /root/.cache/pip --timeout 60 --retries 8 \
        --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.document-parser.txt \
     && /opt/document-parser/bin/python -m pip check
 COPY pyproject.toml ./

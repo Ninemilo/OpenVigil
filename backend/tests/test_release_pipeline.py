@@ -180,6 +180,7 @@ def test_release_workflow_is_protected_pinned_and_complete() -> None:
         "id-token": "write",
         "attestations": "write",
         "checks": "read",
+        "actions": "read",
     }
     assert workflow["concurrency"]["cancel-in-progress"] is False
     assert "python_base_image" in source
@@ -222,10 +223,70 @@ def test_release_workflow_is_protected_pinned_and_complete() -> None:
         "business-cross-layer-e2e",
     }
     assert "verify_release_checks.py" in source
+    prior_ci = next(step["run"] for step in job["steps"] if "prior CI" in step.get("name", ""))
+    assert "verify_business_release_evidence.py" in prior_ci
+    assert '"business-validation-${ci_run_id}-${ci_attempt}"' in prior_ci
+    assert "/attempts/${ci_attempt}/jobs?per_page=100" in prior_ci
+    assert "--artifact business-ci-provenance.json=application/json" in source
+    assert "--artifact business-matrix-receipt.json=application/json" in source
     uses = re.findall(r"^\s*uses:\s*([^\s#]+)", source, flags=re.MULTILINE)
     assert uses
     assert all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", action) for action in uses)
     assert not re.search(r"uses:\s*[^\s]+@(main|master|v\d+)(?:\s|$)", source)
+
+
+def test_release_prepares_once_and_qualifies_the_prepared_digests() -> None:
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    dispatch = workflow[True]["workflow_dispatch"]["inputs"]
+    assert dispatch["phase"]["default"] == "prepare"
+    assert dispatch["phase"]["options"] == ["prepare", "qualify"]
+    job = workflow["jobs"]["build-and-qualify"]
+    steps = job["steps"]
+    by_name = {step.get("name"): step for step in steps}
+    prepare = "inputs.phase == 'prepare'"
+    qualify = "inputs.phase == 'qualify'"
+
+    builds = [step for step in steps if "docker/build-push-action@" in step.get("uses", "")]
+    assert {step["id"] for step in builds} == {"build", "structural-build", "document-build"}
+    assert all(step["if"] == prepare for step in builds)
+    for step in steps:
+        if re.search(r"steps\.(build|structural-build|document-build)\.outputs\.digest", str(step)):
+            assert step["if"] == prepare
+
+    handoff = by_name["Publish the prepared release identity"]
+    assert handoff["if"] == prepare
+    assert handoff["with"]["name"] == (
+        "release-prepared-${{ github.run_id }}-${{ github.run_attempt }}"
+    )
+    assert handoff["with"]["path"] == "release-evidence/prepared-release.json"
+    for name in (
+        "Sign and verify the immutable image",
+        "Verify the offline document runtime against approved models and the API parent",
+        "Verify the structural scientific runtime against the exact API parent",
+        "Record the immutable image handoff for independent acceptance",
+    ):
+        assert steps.index(by_name[name]) < steps.index(handoff)
+
+    load = by_name["Load the immutable prepared image identities"]
+    provenance = by_name["Verify build provenance for the prepared images"]
+    assert load["if"] == provenance["if"] == qualify
+    assert '"${endpoint}/attempts/${OPENVIGIL_PREPARE_ATTEMPT}"' in load["run"]
+    assert "length == 1 and .[0].expired == false" in load["run"]
+    assert "verify_release_preparation.py verify" in load["run"]
+    assert steps.index(load) < steps.index(provenance)
+    assert steps.index(provenance) < steps.index(by_name["Sign and verify the immutable image"])
+    image_steps = [step for step in steps if "trivy-action@" in step.get("uses", "")]
+    assert {step["with"]["image-ref"] for step in image_steps} == {
+        "${{ env.IMAGE_REF }}",
+        "${{ env.STRUCTURAL_IMAGE_REF }}",
+        "${{ env.DOCUMENT_IMAGE_REF }}",
+    }
+    assert len(image_steps) == 6
+    assert all(steps.index(step) > steps.index(provenance) for step in image_steps)
+    assert all(
+        step["if"] in {qualify, f"always() && {qualify}"}
+        for step in steps[steps.index(handoff) + 1 :]
+    )
 
 
 def test_real_cross_layer_uses_one_frozen_environment_for_migrations_seed_and_server() -> None:
@@ -320,21 +381,91 @@ def test_independent_release_evidence_staging_is_bounded_and_requires_every_gate
     tmp_path: Path,
 ) -> None:
     archive = tmp_path / "independent.zip"
+    visible_artifact = "artifacts/dast/well-known/OpenVigil 响应.2026-12-03T023000Z.json"
+    visible_body = '{"original_path":"/.well-known/openvigil-health-response.json"}'
     with zipfile.ZipFile(archive, "w") as bundle:
         for gate in INDEPENDENT_GATES:
             bundle.writestr(f"reports/{gate}.json", '{"status":"passed"}')
             bundle.writestr(f"artifacts/{gate}/raw.json", '{"result":"passed"}')
+        bundle.writestr(visible_artifact, visible_body)
     destination = tmp_path / "release-evidence"
     stage_independent_evidence(archive, destination)
     assert {path.stem for path in (destination / "reports").glob("*.json")} == set(
         INDEPENDENT_GATES
     )
+    assert (destination / visible_artifact).read_text(encoding="utf-8") == visible_body
 
     unsafe = tmp_path / "unsafe.zip"
     with zipfile.ZipFile(unsafe, "w") as bundle:
         bundle.writestr("../outside.json", "{}")
     with pytest.raises(ValueError, match="unsafe path"):
         stage_independent_evidence(unsafe, tmp_path / "unsafe-output")
+
+
+@pytest.mark.parametrize(
+    "hidden_path",
+    [
+        "artifacts/dast/.health.json",
+        "artifacts/dast/.well-known/openvigil-health-response.json",
+        "artifacts/dast/.well-known/",
+        "reports/.dast.json",
+    ],
+)
+def test_independent_release_evidence_rejects_hidden_paths_before_extraction(
+    tmp_path: Path, hidden_path: str
+) -> None:
+    archive = tmp_path / "independent.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for gate in INDEPENDENT_GATES:
+            bundle.writestr(f"reports/{gate}.json", '{"status":"passed"}')
+            bundle.writestr(f"artifacts/{gate}/raw.json", '{"result":"passed"}')
+        bundle.writestr(hidden_path, "" if hidden_path.endswith("/") else "{}")
+    destination = tmp_path / "release-evidence"
+    destination.mkdir()
+    prepared_release = destination / "prepared-release.json"
+    prepared_release.write_bytes(b"{}")
+
+    with pytest.raises(
+        ValueError, match="dot-prefixed path component.*visible names.*original path"
+    ):
+        stage_independent_evidence(archive, destination)
+
+    assert list(destination.iterdir()) == [prepared_release]
+    assert prepared_release.read_bytes() == b"{}"
+
+
+@pytest.mark.parametrize(
+    "unpublishable_path",
+    [
+        pytest.param('reports/dast".json', id="quote"),
+        pytest.param("artifacts/migration/upgrade-2026-12-03T02:30:00Z.log", id="colon"),
+        pytest.param("artifacts/dast/response<headers/raw.log", id="less-than"),
+        pytest.param("artifacts/dast/raw>.log", id="greater-than"),
+        pytest.param("artifacts/dast/raw|.log", id="vertical-bar"),
+        pytest.param("artifacts/dast/raw*.log", id="asterisk"),
+        pytest.param("artifacts/dast/raw?.log", id="question-mark"),
+        pytest.param("artifacts/dast/raw\r.log", id="carriage-return"),
+        pytest.param("artifacts/dast/raw\n.log", id="line-feed"),
+    ],
+)
+def test_independent_release_evidence_rejects_unpublishable_paths_before_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unpublishable_path: str
+) -> None:
+    archive = tmp_path / "independent.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("reports/migration.json", '{"status":"passed"}')
+        bundle.writestr(unpublishable_path, "{}")
+
+    def unexpected_extraction(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("ZIP preflight attempted to extract an entry")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", unexpected_extraction)
+    destination = tmp_path / "release-evidence"
+    with pytest.raises(
+        ValueError, match="unsupported by GitHub artifact upload.*portable names.*original path"
+    ):
+        stage_independent_evidence(archive, destination)
+    assert not destination.exists()
 
 
 @pytest.mark.parametrize(
@@ -606,12 +737,39 @@ def test_ci_workflow_enforces_immutable_quality_and_postgres_gates() -> None:
         for step in backend_job["steps"]
         if isinstance(step, dict)
     )
+    backend_steps = backend_job["steps"]
+    migration = next(
+        step for step in backend_steps if step.get("name") == "Alembic offline migration render"
+    )
+    assert "alembic upgrade head --sql" in migration["run"]
+    range_command = (
+        "alembic upgrade 0015_alarm_command_state:head --sql > "
+        '"$RUNNER_TEMP/postgresql-supported-upgrade.sql"'
+    )
+    assert range_command in migration["run"]
+    checksum_command = (
+        "sha256sum postgresql-supported-upgrade.sql > postgresql-supported-upgrade.sha256"
+    )
+    assert checksum_command in migration["run"]
+    artifact_files = {
+        "backend/backend-tests-junit.xml",
+        "backend/postgresql-supported-upgrade.sql",
+        "backend/postgresql-supported-upgrade.sha256",
+    }
+    assert any(
+        artifact_files.issubset(str(step.get("with", {}).get("path", "")).splitlines())
+        for step in backend_steps[backend_steps.index(migration) + 1 :]
+    )
     assert 'WINDOPS_FAIL_ON_SKIPPED: "1"' in source
     assert "timescale/timescaledb-ha@sha256:" in source
     assert "tests/external/test_postgres_migrations.py" in source
     assert "tests/external/test_postgres_concurrency.py" in source
     assert "tests/external/test_postgres_service_resilience.py" in source
     assert "tests/external/test_postgres_prediction_lock.py" in source
+    assert any(
+        "tests/external/test_postgres_alarm_grouping.py" in step.get("run", "")
+        for step in workflow["jobs"]["postgres-contract"]["steps"]
+    )
     care_job = workflow["jobs"]["care-postgres-contract"]
     assert care_job["if"] == "github.event_name != 'pull_request'"
     assert care_job["runs-on"] == ["self-hosted", "linux", "x64", "windops-care-v6"]
