@@ -1,7 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import Link from "next/link";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -11,21 +10,19 @@ import {
   CalendarDays,
   ClipboardPlus,
   Grid2X2,
-  HeartPulse,
   List,
   Map,
   Network,
   Search,
   SlidersHorizontal,
-  Thermometer,
   TowerControl,
   Wind,
   Wrench,
   X,
-  Zap,
 } from "lucide-react";
 import type { LegacyColumnDef } from "@tanstack/react-table/legacy";
 import { AppShell } from "@/components/layout/app-shell";
+import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { DataTable } from "@/components/data-display/data-table";
 import { Button, Card, KeyValue, Progress } from "@/components/ui/primitives";
@@ -37,6 +34,7 @@ import type { TurbineStatus, WindTurbine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAccessibleDialog } from "@/lib/use-accessible-dialog";
 import {
+  FEATURED_TURBINE_ID,
   deriveWorkflowKpis,
   overlayClientAgents,
   overlayClientAlarms,
@@ -47,7 +45,7 @@ import { useDemoWorkflow } from "@/lib/use-demo-workflow";
 import { apiGet } from "@/lib/api-client";
 import type { OpenVigilRuntimeMode } from "@/lib/production-runtime";
 
-type ViewMode = "cards" | "list" | "topology" | "map";
+type ViewMode = (typeof fleetViews)[number]["id"];
 
 type FleetTurbine = WindTurbine & {
   readonly updatedAt?: string;
@@ -73,7 +71,6 @@ type FleetResponse = {
       readonly averageHealthScore: number;
       readonly activeAlarmCount: number;
       readonly activeMissionCount: number;
-      readonly generationAvailable: boolean;
       readonly averageAvailabilityPercent: number | null;
       readonly telemetryAssetCount: number;
     };
@@ -84,10 +81,71 @@ const statusMeta: Record<TurbineStatus, { label: string; tone: StatusTone }> = {
   running: { label: "运行", tone: "success" },
   warning: { label: "预警", tone: "warning" },
   critical: { label: "故障", tone: "critical" },
-  maintenance: { label: "维护", tone: "maintenance" },
+  maintenance: { label: "维护", tone: "info" },
   offline: { label: "离线", tone: "offline" },
   "communication-lost": { label: "通信中断", tone: "offline" },
 };
+
+const fleetViews = [
+  { id: "cards", label: "卡片视图", icon: Grid2X2 },
+  { id: "list", label: "列表视图", icon: List },
+  { id: "topology", label: "拓扑视图", icon: Network },
+  { id: "map", label: "地图视图", icon: Map },
+] as const;
+
+const filterStatuses: readonly ("all" | TurbineStatus)[] = [
+  "all",
+  "running",
+  "warning",
+  "critical",
+  "maintenance",
+  "offline",
+  "communication-lost",
+];
+
+function TurbineBadge({ status }: { status: TurbineStatus }) {
+  return (
+    <StatusBadge
+      compact
+      value={status}
+      label={statusMeta[status].label}
+      tone={statusMeta[status].tone}
+    />
+  );
+}
+
+function healthTone(score: number) {
+  return score >= 90 ? "success" : score >= 75 ? "warning" : "critical";
+}
+
+function turbineSummary(turbine: FleetTurbine, production: boolean) {
+  if (turbine.currentMissionId) return "AI Mission 进行中";
+  if (production) return "无活跃 Mission";
+  return turbine.status === "running" ? "运行稳定" : statusMeta[turbine.status].label;
+}
+
+// Keep the selected asset in the URL when navigating from the production build.
+function FarmLink({
+  href,
+  variant = "secondary",
+  title,
+  children,
+}: {
+  href: string;
+  variant?: "primary" | "secondary" | "text";
+  title?: string;
+  children: ReactNode;
+}) {
+  return (
+    <a
+      href={href}
+      title={title}
+      className={variant === "text" ? "text-link" : `button button--${variant} button--md`}
+    >
+      {children}
+    </a>
+  );
+}
 
 function TurbineDrawer({
   turbine,
@@ -98,38 +156,66 @@ function TurbineDrawer({
   onClose: () => void;
   demo: boolean;
 }) {
-  const anomaly = demo && turbine.id === "WT-023";
+  const { can } = useOpenVigilIdentity();
+  const anomaly = demo && turbine.id === FEATURED_TURBINE_ID;
   const dialogRef = useAccessibleDialog<HTMLElement>(onClose);
+  const id = encodeURIComponent(turbine.id);
+  const missionPath = turbine.currentMissionId
+    ? `/missions/${encodeURIComponent(turbine.currentMissionId)}`
+    : "/missions";
+  const telemetry = demo || turbine.telemetryAvailable;
+  const metrics = [
+    ["有功功率", telemetry ? turbine.powerMW.toFixed(2) : null, "MW"],
+    ["风速", telemetry ? turbine.windSpeedMps.toFixed(1) : null, "m/s"],
+    ["转子转速", telemetry ? turbine.rotorSpeedRpm.toFixed(1) : null, "rpm"],
+    [
+      "可利用率",
+      demo || turbine.availabilityAvailable ? turbine.availabilityPercent.toFixed(1) : null,
+      "%",
+    ],
+    [
+      "轴承振动",
+      demo
+        ? anomaly
+          ? "4.81"
+          : (2.1 + (turbine.gridPosition.column % 5) * 0.18).toFixed(2)
+        : null,
+      "mm/s",
+    ],
+    [
+      "轴承温度",
+      demo ? (anomaly ? "76.4" : (59 + turbine.gridPosition.row * 0.8).toFixed(1)) : null,
+      "°C",
+    ],
+  ] as const;
   return (
     <>
-      <button className="drawer-backdrop" onClick={onClose} aria-label="关闭机组概览" />
+      <button
+        className="drawer-backdrop farm-backdrop"
+        onClick={onClose}
+        aria-label="关闭机组概览"
+      />
       <aside
         ref={dialogRef}
         tabIndex={-1}
-        className="detail-drawer"
+        className="detail-drawer farm-drawer"
         role="dialog"
         aria-modal="true"
         aria-label={`${turbine.id} 快速概览`}
       >
         <header className="detail-drawer__header">
           <div>
-            <span className="eyebrow">风力发电机组</span>
-            <h2>{turbine.id}</h2>
             <p>
               {turbine.manufacturer} · {turbine.model}
             </p>
+            <h2>{turbine.id}</h2>
           </div>
           <Button size="icon" variant="ghost" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </Button>
         </header>
         <div className="detail-drawer__status">
-          <StatusBadge
-            value={turbine.status}
-            label={statusMeta[turbine.status].label}
-            tone={statusMeta[turbine.status].tone}
-            pulse={turbine.status === "running"}
-          />
+          <TurbineBadge status={turbine.status} />
           <HealthBadge score={turbine.healthScore} />
           <span>
             {demo
@@ -139,191 +225,123 @@ function TurbineDrawer({
                 : "更新时间未记录"}
           </span>
         </div>
-
-        {anomaly ? (
+        {anomaly && (
           <div className="drawer-alert">
-            <span className="drawer-alert__icon">
-              <Activity size={16} />
-            </span>
+            <Activity size={16} />
             <span>
               <strong>AI 检测到主轴承早期退化</strong>
               <small>置信度 87% · 建议 72 小时内检查</small>
             </span>
-            <Link href="/missions/MISSION-2026-0823">查看</Link>
+            <a href={missionPath}>查看</a>
           </div>
-        ) : null}
-
+        )}
         <section className="drawer-section">
-          <h3>实时运行</h3>
+          <h3>实时运行参数</h3>
           <div className="drawer-metrics">
-            <div>
-              <span>
-                <Zap size={14} /> 有功功率
-              </span>
-              <strong>
-                {demo || turbine.telemetryAvailable ? turbine.powerMW.toFixed(2) : "—"}{" "}
-                <small>MW</small>
-              </strong>
-            </div>
-            <div>
-              <span>
-                <Wind size={14} /> 风速
-              </span>
-              <strong>
-                {demo || turbine.telemetryAvailable ? turbine.windSpeedMps.toFixed(1) : "—"}{" "}
-                <small>m/s</small>
-              </strong>
-            </div>
-            <div>
-              <span>
-                <Activity size={14} /> 转子转速
-              </span>
-              <strong>
-                {demo || turbine.telemetryAvailable ? turbine.rotorSpeedRpm.toFixed(1) : "—"}{" "}
-                <small>rpm</small>
-              </strong>
-            </div>
-            <div>
-              <span>
-                <TowerControl size={14} /> 可利用率
-              </span>
-              <strong>
-                {demo || turbine.availabilityAvailable
-                  ? turbine.availabilityPercent.toFixed(1)
-                  : "—"}{" "}
-                <small>%</small>
-              </strong>
-            </div>
-            <div>
-              <span>
-                <Activity size={14} /> 轴承振动
-              </span>
-              <strong>
-                {demo
-                  ? anomaly
-                    ? "4.81"
-                    : (2.1 + (turbine.gridPosition.column % 5) * 0.18).toFixed(2)
-                  : "—"}{" "}
-                <small>mm/s</small>
-              </strong>
-            </div>
-            <div>
-              <span>
-                <Thermometer size={14} /> 轴承温度
-              </span>
-              <strong>
-                {demo ? (anomaly ? "76.4" : (59 + turbine.gridPosition.row * 0.8).toFixed(1)) : "—"}{" "}
-                <small>°C</small>
-              </strong>
-            </div>
+            {metrics.map(([label, value, unit]) => (
+              <div key={label}>
+                <span>{label}</span>
+                <strong>{value == null ? "—" : `${value}${unit === "%" ? "" : " "}${unit}`}</strong>
+              </div>
+            ))}
           </div>
         </section>
-
-        <section className="drawer-section">
+        <section className="farm-drawer__health">
           <div className="drawer-section__title">
-            <h3>健康状态</h3>
-            <strong>{turbine.healthScore}/100</strong>
+            <h3>整机健康状态</h3>
+            <strong>{turbine.healthScore} / 100</strong>
           </div>
           <Progress
             value={turbine.healthScore}
-            tone={
-              turbine.healthScore >= 90
-                ? "success"
-                : turbine.healthScore >= 75
-                  ? "warning"
-                  : "critical"
-            }
+            label="整机健康度"
+            tone={healthTone(turbine.healthScore)}
           />
-          <div className="key-value-list">
-            <KeyValue
-              label="主轴承"
-              value={
-                demo
-                  ? anomaly
-                    ? "63 · 退化"
-                    : `${Math.min(98, turbine.healthScore + 1)} · 正常`
-                  : "未配置部件健康数据"
-              }
-            />
-            <KeyValue
-              label="齿轮箱"
-              value={
-                demo ? `${Math.min(98, turbine.healthScore + 10)} · 正常` : "未配置部件健康数据"
-              }
-            />
-            <KeyValue
-              label="发电机"
-              value={
-                demo ? `${Math.min(99, turbine.healthScore + 12)} · 正常` : "未配置部件健康数据"
-              }
-            />
-            <KeyValue label="活跃告警" value={`${turbine.activeAlarmCount} 条`} />
+          <div className="farm-drawer__history">
+            <span>
+              上次维护{" "}
+              {demo || turbine.lastMaintenanceRecorded
+                ? new Date(turbine.lastMaintenanceAt).toLocaleDateString("zh-CN")
+                : "未记录"}
+            </span>
+            <span>活跃告警 {turbine.activeAlarmCount} 条</span>
           </div>
+          <details>
+            <summary>部件健康与维护信息</summary>
+            <div className="key-value-list">
+              <KeyValue
+                label="主轴承"
+                value={
+                  demo
+                    ? anomaly
+                      ? "63 · 退化"
+                      : `${Math.min(98, turbine.healthScore + 1)} · 正常`
+                    : "未配置部件健康数据"
+                }
+              />
+              <KeyValue
+                label="齿轮箱"
+                value={
+                  demo ? `${Math.min(98, turbine.healthScore + 10)} · 正常` : "未配置部件健康数据"
+                }
+              />
+              <KeyValue
+                label="发电机"
+                value={
+                  demo ? `${Math.min(99, turbine.healthScore + 12)} · 正常` : "未配置部件健康数据"
+                }
+              />
+              <KeyValue
+                label="下次巡检"
+                value={
+                  demo || turbine.nextInspectionRecorded
+                    ? new Date(turbine.nextInspectionAt).toLocaleDateString("zh-CN")
+                    : "未排期"
+                }
+              />
+              <KeyValue label="当前 Mission" value={turbine.currentMissionId ?? "—"} mono />
+            </div>
+          </details>
         </section>
-
-        <section className="drawer-section">
-          <h3>维护信息</h3>
-          <div className="key-value-list">
-            <KeyValue
-              label="上次维护"
-              value={
-                demo || turbine.lastMaintenanceRecorded
-                  ? new Date(turbine.lastMaintenanceAt).toLocaleDateString("zh-CN")
-                  : "未记录"
-              }
-            />
-            <KeyValue
-              label="下次巡检"
-              value={
-                demo || turbine.nextInspectionRecorded
-                  ? new Date(turbine.nextInspectionAt).toLocaleDateString("zh-CN")
-                  : "未排期"
-              }
-            />
-            <KeyValue label="当前 Mission" value={turbine.currentMissionId ?? "—"} mono />
-          </div>
-        </section>
-
         <footer className="detail-drawer__footer">
-          <Link
-            className="button button--secondary button--md"
-            href={`/diagnosis?turbineId=${turbine.id}`}
-            title="打开该资产的诊断工作台；创建新 Mission 仍受服务器写入与人工门禁约束"
-          >
-            <BrainCircuit size={15} /> AI 诊断入口
-          </Link>
-          <Link
-            className="button button--secondary button--md"
-            href={`/work-orders?turbineId=${turbine.id}&intent=create`}
-            title={
-              demo
-                ? "打开该资产的工单工作台；演示状态机管理 WT-023 主工单"
-                : "打开该资产的生产工单工作台"
-            }
-          >
-            <ClipboardPlus size={15} /> 工单创建入口
-          </Link>
-          <Link
-            className="button button--secondary button--md"
-            href={`/scada?turbineId=${turbine.id}&metric=main-bearing-vibration-rms`}
-          >
-            <Activity size={15} /> 查看该机组趋势
-          </Link>
-          <Link
-            className="button button--secondary button--md"
-            href={turbine.currentMissionId ? `/missions/${turbine.currentMissionId}` : "/missions"}
-          >
-            <Bot size={15} /> {turbine.currentMissionId ? "查看关联 Mission" : "查看 Mission 队列"}
-          </Link>
-          <Link
-            className="button button--secondary button--md"
-            href={`/work-orders?turbineId=${turbine.id}`}
-          >
-            <Wrench size={15} /> 查看相关工单
-          </Link>
-          <Link className="button button--primary button--md" href={`/turbines/${turbine.id}`}>
-            进入机组详情 <ArrowRight size={15} />
-          </Link>
+          {can("view.missions") && (
+            <FarmLink
+              href={`/diagnosis?turbineId=${id}`}
+              title="打开该资产的诊断工作台，创建新 Mission 仍受服务器写入与人工门禁约束"
+            >
+              <BrainCircuit size={15} /> AI 诊断入口
+            </FarmLink>
+          )}
+          {can("view.telemetry") && (
+            <FarmLink href={`/scada?turbineId=${id}&metric=main-bearing-vibration-rms`}>
+              <Activity size={15} /> SCADA 趋势
+            </FarmLink>
+          )}
+          {can("view.missions") && (
+            <FarmLink href={missionPath}>
+              <Bot size={15} /> {turbine.currentMissionId ? "关联 Mission" : "Mission 队列"}
+            </FarmLink>
+          )}
+          {can("view.work_orders") && (
+            <>
+              <FarmLink href={`/work-orders?turbineId=${id}`}>
+                <Wrench size={15} /> 相关工单
+              </FarmLink>
+              <FarmLink
+                variant="text"
+                href={`/work-orders?turbineId=${id}&intent=create`}
+                title={
+                  demo
+                    ? "打开该资产的工单工作台，演示状态机管理 WT-023 主工单"
+                    : "打开该资产的生产工单工作台"
+                }
+              >
+                <ClipboardPlus size={15} /> 工单创建入口
+              </FarmLink>
+            </>
+          )}
+          <FarmLink variant="primary" href={`/turbines/${id}`}>
+            进入 {turbine.id} 完整详情页 <ArrowRight size={15} />
+          </FarmLink>
         </footer>
       </aside>
     </>
@@ -332,6 +350,7 @@ function TurbineDrawer({
 
 export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilRuntimeMode }) {
   const workflow = useDemoWorkflow();
+  const { can } = useOpenVigilIdentity();
   const isProduction = runtimeMode === "production";
   const [view, setView] = useState<ViewMode>("cards");
   const [query, setQuery] = useState("");
@@ -342,7 +361,7 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
   const [alarmOnly, setAlarmOnly] = useState(false);
   const [missionOnly, setMissionOnly] = useState(false);
   const [geolocatedOnly, setGeolocatedOnly] = useState(false);
-  const [selected, setSelected] = useState<FleetTurbine | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const fleetQuery = useQuery({
     queryKey: ["production-fleet"],
     queryFn: ({ signal }) => apiGet<FleetResponse>("/api/turbines", signal),
@@ -391,10 +410,13 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
   const farmCapacityMW = isProduction ? productionFarm?.capacityMW : windFarm.totalCapacityMW;
   const turbineCount = displayTurbines.length;
   const productionFleet = fleetQuery.data?.meta.fleet;
+  const searchTerm = query.trim().toLowerCase();
   const filtered = useMemo(
     () =>
       displayTurbines.filter((turbine) => {
-        const matchesQuery = turbine.id.toLowerCase().includes(query.trim().toLowerCase());
+        const matchesQuery =
+          turbine.id.toLowerCase().includes(searchTerm) ||
+          turbineSummary(turbine, isProduction).toLowerCase().includes(searchTerm);
         const matchesStatus = status === "all" || turbine.status === status;
         const matchesHealth =
           turbine.healthScore >= Number(minimumHealth || 0) &&
@@ -418,7 +440,8 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
       maximumHealth,
       minimumHealth,
       missionOnly,
-      query,
+      searchTerm,
+      isProduction,
       status,
     ],
   );
@@ -454,9 +477,6 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
         header: "机组",
         cell: ({ row }) => (
           <span className="asset-cell">
-            <span className="asset-icon">
-              <TowerControl size={15} />
-            </span>
             <span>
               <strong>{row.original.id}</strong>
               <small>{row.original.model}</small>
@@ -467,14 +487,7 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
       {
         accessorKey: "status",
         header: "状态",
-        cell: ({ row }) => (
-          <StatusBadge
-            value={row.original.status}
-            label={statusMeta[row.original.status].label}
-            tone={statusMeta[row.original.status].tone}
-            compact
-          />
-        ),
+        cell: ({ row }) => <TurbineBadge status={row.original.status} />,
       },
       {
         accessorKey: "powerMW",
@@ -512,7 +525,9 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
       {
         accessorKey: "currentMissionId",
         header: "当前 Mission",
-        cell: ({ row }) => <span className="mono">{row.original.currentMissionId ?? "—"}</span>,
+        cell: ({ row }) => (
+          <span className="mono fleet-mission">{row.original.currentMissionId ?? "—"}</span>
+        ),
       },
       {
         accessorKey: "lastMaintenanceAt",
@@ -526,165 +541,176 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
     [isProduction],
   );
 
+  if (isProduction && !fleetQuery.data) {
+    return (
+      <AppShell runtimeMode={runtimeMode} activePath="/wind-farms">
+        <PageHeader title="风场概览" description="资产与监测" />
+        {fleetQuery.isError ? (
+          <Card className="view-empty-state" role="alert">
+            生产风场数据读取失败，未加载演示资产。
+            <Button onClick={() => void fleetQuery.refetch()} disabled={fleetQuery.isFetching}>
+              重试
+            </Button>
+          </Card>
+        ) : (
+          <Card className="view-empty-state" role="status">
+            正在读取生产资产、遥测、告警和任务快照…
+          </Card>
+        )}
+      </AppShell>
+    );
+  }
+
+  const selected = displayTurbines.find((item) => item.id === selectedId);
+  const focusAsset = displayTurbines.find((item) => item.id === FEATURED_TURBINE_ID);
+  const operating = displayTurbines.filter(
+    (item) => !["maintenance", "offline", "communication-lost"].includes(item.status),
+  ).length;
+  const availability = isProduction ? productionFleet?.averageAvailabilityPercent : 96.8;
+  const power = isProduction
+    ? productionFleet?.telemetryAssetCount
+      ? productionFleet.currentPowerMW
+      : null
+    : windFarm.currentPowerMW;
+  const summary = [
+    { label: "当前功率", value: power?.toFixed(1) ?? "—", unit: "MW" },
+    {
+      label: "今日发电",
+      value: isProduction ? "未接入" : windFarm.todayGenerationGWh.toFixed(2),
+      unit: isProduction ? "" : "GWh",
+    },
+    { label: "并网机组", value: `${operating} / ${turbineCount}`, unit: "台" },
+    {
+      label: "平均健康度",
+      value: turbineCount ? workflowKpis.averageHealth.toFixed(1) : "—",
+      unit: "%",
+    },
+    { label: "活跃告警", value: workflowKpis.activeAlarmCount, unit: "条", tone: "critical-text" },
+    { label: "AI Mission", value: workflowKpis.activeMissionCount, unit: "项", tone: "info-text" },
+  ];
+  const activeFilters = [
+    Number(minimumHealth || 0) > 0,
+    Number(maximumHealth || 100) < 100,
+    alarmOnly,
+    missionOnly,
+    geolocatedOnly,
+  ].filter(Boolean).length;
+  const resetAdvanced = () => {
+    setMinimumHealth("0");
+    setMaximumHealth("100");
+    setAlarmOnly(false);
+    setMissionOnly(false);
+    setGeolocatedOnly(false);
+  };
+  const resetAll = () => {
+    resetAdvanced();
+    setQuery("");
+    setStatus("all");
+  };
+
   return (
     <AppShell runtimeMode={runtimeMode} activePath="/wind-farms">
-      <PageHeader
-        eyebrow="资产与监测"
-        title={farmName}
-        description={`${farmCapacityMW ?? "—"} MW · ${turbineCount} 台风电机组的运行状态与健康概览`}
-        breadcrumb={["资产与监测", "风场", farmCode]}
-        meta={
-          <>
-            <StatusBadge
-              value={isProduction && fleetQuery.isError ? "degraded" : "running"}
-              label={isProduction && fleetQuery.isError ? "生产数据不可用" : "场站资产已连接"}
-              tone={isProduction && fleetQuery.isError ? "critical" : "success"}
-              pulse={!fleetQuery.isError}
-            />
-            <span className="page-meta-text">
-              {isProduction
-                ? productionFleet?.averageAvailabilityPercent == null
-                  ? `遥测资产 ${productionFleet?.telemetryAssetCount ?? 0}/${turbineCount} · 可利用率未接入`
-                  : `平均可利用率 ${productionFleet.averageAvailabilityPercent.toFixed(1)}% · 遥测资产 ${productionFleet.telemetryAssetCount}/${turbineCount}`
-                : "场站可利用率 96.8% · 数据延迟 12s"}
-            </span>
-          </>
-        }
-        actions={
-          <>
-            <Link className="button button--secondary button--md" href="/health">
-              <HeartPulse size={15} /> 设备健康矩阵
-            </Link>
-            <Link className="button button--primary button--md" href="/maintenance">
-              <CalendarDays size={15} /> 查看维护计划
-            </Link>
-          </>
-        }
-      />
-
-      {isProduction && fleetQuery.isLoading ? (
-        <Card className="view-empty-state" role="status">
-          正在读取生产资产、遥测、告警和任务快照…
-        </Card>
-      ) : null}
-
-      {isProduction && fleetQuery.isError ? (
-        <Card className="view-empty-state" role="alert">
-          生产风场数据读取失败；页面已失败关闭，不会回退到演示资产。
-        </Card>
-      ) : null}
-
-      <section className="farm-summary-bar">
-        <div>
-          <small>当前功率</small>
-          <strong>
-            {(isProduction
-              ? (productionFleet?.currentPowerMW ?? 0)
-              : windFarm.currentPowerMW
-            ).toFixed(1)}{" "}
-            <span>MW</span>
-          </strong>
-        </div>
-        <div>
-          <small>今日发电</small>
-          <strong>
-            {isProduction && !productionFleet?.generationAvailable
-              ? "未接入"
-              : windFarm.todayGenerationGWh.toFixed(2)}{" "}
-            {isProduction && !productionFleet?.generationAvailable ? null : <span>GWh</span>}
-          </strong>
-        </div>
-        <div>
-          <small>并网机组</small>
-          <strong>
-            {
-              displayTurbines.filter(
-                (item) => !["maintenance", "offline", "communication-lost"].includes(item.status),
-              ).length
-            }{" "}
-            <span>/ {turbineCount}</span>
-          </strong>
-        </div>
-        <div>
-          <small>平均健康度</small>
-          <strong>
-            {workflowKpis.averageHealth.toFixed(1)} <span>%</span>
-          </strong>
-        </div>
-        <div>
-          <small>活跃告警</small>
-          <strong className="critical-text">{workflowKpis.activeAlarmCount}</strong>
-        </div>
-        <div>
-          <small>AI Mission</small>
-          <strong className="info-text">{workflowKpis.activeMissionCount}</strong>
-        </div>
+      <div className="farm-heading">
+        <PageHeader
+          title={farmName}
+          breadcrumb={["资产与监测", `${farmCode} · ${farmName}`]}
+          description={
+            <>
+              <StatusBadge
+                value={fleetQuery.isError ? "degraded" : "running"}
+                label={fleetQuery.isError ? "生产数据不可用" : "场站资产已连接"}
+                tone={fleetQuery.isError ? "critical" : "success"}
+              />
+              <span>
+                {farmCapacityMW ?? "—"} MW · {turbineCount} 台风电机组 ·{" "}
+                {availability == null ? "可利用率未接入" : `可利用率 ${availability.toFixed(1)}%`} ·{" "}
+                {isProduction
+                  ? `遥测资产 ${productionFleet?.telemetryAssetCount ?? 0}/${turbineCount}`
+                  : "数据延迟 12s"}
+              </span>
+              {focusAsset && can("view.work_orders") && (
+                <FarmLink href="/maintenance" variant="text">
+                  <CalendarDays size={13} /> 查看维护计划
+                </FarmLink>
+              )}
+            </>
+          }
+          actions={
+            <>
+              <FarmLink href="/health">设备健康矩阵</FarmLink>
+              {focusAsset ? (
+                <FarmLink href={`/turbines/${focusAsset.id}`} variant="primary">
+                  聚焦 {focusAsset.id} 详情 <ArrowRight size={16} />
+                </FarmLink>
+              ) : (
+                can("view.work_orders") && (
+                  <FarmLink href="/maintenance" variant="primary">
+                    <CalendarDays size={15} /> 查看维护计划
+                  </FarmLink>
+                )
+              )}
+            </>
+          }
+        />
+      </div>
+      <section className="farm-summary-bar" aria-label="风场运行指标">
+        {summary.map(({ label, value, unit, tone }) => (
+          <Card key={label}>
+            <small>{label}</small>
+            <strong className={tone}>
+              {value} {unit && <span>{unit}</span>}
+            </strong>
+          </Card>
+        ))}
       </section>
 
-      <section className="data-toolbar">
-        <div className="search-field">
+      <section className="data-toolbar farm-toolbar" aria-label="机组筛选和视图">
+        <label className="search-field">
           <Search size={15} />
           <input
+            type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索机组编号…"
+            placeholder={isProduction ? "搜索机组编号…" : "搜索机组编号 (如 WT-023)…"}
             aria-label="搜索机组"
           />
+        </label>
+        <div className="farm-status-filter" role="group" aria-label="按状态筛选">
+          {filterStatuses.map((item) => (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={status === item}
+              onClick={() => setStatus(item)}
+            >
+              {item === "all" ? "全部" : statusMeta[item].label}
+            </button>
+          ))}
         </div>
-        <select
-          className="select-field"
-          value={status}
-          onChange={(event) => setStatus(event.target.value as "all" | TurbineStatus)}
-          aria-label="按状态筛选"
-        >
-          <option value="all">全部状态</option>
-          <option value="running">运行</option>
-          <option value="warning">预警</option>
-          <option value="critical">故障</option>
-          <option value="maintenance">维护</option>
-          <option value="offline">离线</option>
-          <option value="communication-lost">通信中断</option>
-        </select>
         <Button
           variant="secondary"
           onClick={() => setAdvancedOpen((open) => !open)}
           aria-expanded={advancedOpen}
           aria-controls="wind-farm-advanced-filters"
         >
-          <SlidersHorizontal size={14} /> 更多筛选
+          <SlidersHorizontal size={14} /> 更多筛选{activeFilters > 0 && ` (${activeFilters})`}
         </Button>
-        <span className="toolbar-result">
-          显示 {filtered.length} / {displayTurbines.length} 台机组
+        <span className="toolbar-result" role="status">
+          显示 {filtered.length} / {turbineCount} 台机组
         </span>
-        <div className="view-switcher" aria-label="视图切换">
-          <button
-            className={cn(view === "cards" && "active")}
-            onClick={() => setView("cards")}
-            aria-label="卡片视图"
-          >
-            <Grid2X2 size={15} />
-          </button>
-          <button
-            className={cn(view === "list" && "active")}
-            onClick={() => setView("list")}
-            aria-label="列表视图"
-          >
-            <List size={15} />
-          </button>
-          <button
-            className={cn(view === "topology" && "active")}
-            onClick={() => setView("topology")}
-            aria-label="拓扑视图"
-          >
-            <Network size={15} />
-          </button>
-          <button
-            className={cn(view === "map" && "active")}
-            onClick={() => setView("map")}
-            aria-label="地图视图"
-          >
-            <Map size={15} />
-          </button>
+        <div className="view-switcher" role="group" aria-label="视图切换">
+          {fleetViews.map(({ id, label, icon: Icon }) => (
+            <button
+              type="button"
+              key={id}
+              aria-pressed={view === id}
+              onClick={() => setView(id)}
+              aria-label={label}
+              title={label}
+            >
+              <Icon size={15} />
+            </button>
+          ))}
         </div>
       </section>
 
@@ -740,16 +766,7 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
               <span>仅已配置坐标</span>
             </label>
           ) : null}
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setMinimumHealth("0");
-              setMaximumHealth("100");
-              setAlarmOnly(false);
-              setMissionOnly(false);
-              setGeolocatedOnly(false);
-            }}
-          >
+          <Button variant="ghost" onClick={resetAdvanced}>
             清除高级筛选
           </Button>
         </section>
@@ -761,23 +778,20 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
             {filtered.map((turbine) => (
               <button
                 className={cn(
-                  "turbine-card",
-                  !isProduction && turbine.id === "WT-023" && "turbine-card--featured",
+                  "card turbine-card",
+                  !isProduction && turbine.id === FEATURED_TURBINE_ID && "turbine-card--featured",
+                  turbine.status === "critical" && "turbine-card--critical",
                 )}
-                onClick={() => setSelected(turbine)}
+                aria-haspopup="dialog"
+                onClick={() => setSelectedId(turbine.id)}
                 key={turbine.id}
               >
                 <span className="turbine-card__header">
                   <span>
-                    <TowerControl size={15} />
+                    <Wind size={15} />
                     <strong>{turbine.id}</strong>
                   </span>
-                  <StatusBadge
-                    value={turbine.status}
-                    label={statusMeta[turbine.status].label}
-                    tone={statusMeta[turbine.status].tone}
-                    compact
-                  />
+                  <TurbineBadge status={turbine.status} />
                 </span>
                 <span className="turbine-card__power">
                   <strong>
@@ -796,22 +810,20 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
                   </span>
                   <span>
                     <small>健康度</small>
-                    <strong className={turbine.healthScore < 75 ? "critical-text" : ""}>
+                    <strong data-health={healthTone(turbine.healthScore)}>
                       {turbine.healthScore}
                     </strong>
                   </span>
                   <span>
                     <small>告警</small>
-                    <strong>{turbine.activeAlarmCount}</strong>
+                    <strong className={turbine.activeAlarmCount > 0 ? "critical-text" : undefined}>
+                      {turbine.activeAlarmCount}
+                    </strong>
                   </span>
                 </span>
                 <span className="turbine-card__footer">
-                  <span>
-                    {turbine.currentMissionId
-                      ? "AI Mission 进行中"
-                      : isProduction
-                        ? "无活跃 Mission"
-                        : "运行稳定"}
+                  <span className={turbine.currentMissionId ? "fleet-mission" : undefined}>
+                    {turbineSummary(turbine, isProduction)}
                   </span>
                   <ArrowRight size={13} />
                 </span>
@@ -820,13 +832,20 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
           </section>
         ) : (
           <Card className="view-empty-state" role="status">
-            当前筛选下没有机组卡片，请清除筛选后重试。
+            {turbineCount ? (
+              <>
+                当前筛选下没有机组卡片。
+                <Button onClick={resetAll}>清除筛选</Button>
+              </>
+            ) : (
+              "当前风场暂无机组。"
+            )}
           </Card>
         )
       ) : null}
 
       {view === "list" ? (
-        <Card className="data-table-card">
+        <Card className="data-table-card farm-ledger">
           <DataTable
             bulkActions={[
               {
@@ -859,7 +878,7 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
               [turbine.id, turbine.status, turbine.model, turbine.currentMissionId ?? ""].join(" ")
             }
             selectedRowId={selected?.id}
-            onRowActivate={setSelected}
+            onRowActivate={(row) => setSelectedId(row.id)}
           />
         </Card>
       ) : null}
@@ -884,15 +903,18 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
                   className={cn(
                     "topology-node",
                     `topology-node--${statusMeta[turbine.status].tone}`,
-                    turbine.id === "WT-023" && "topology-node--selected",
+                    !isProduction &&
+                      turbine.id === FEATURED_TURBINE_ID &&
+                      "topology-node--selected",
                   )}
                   key={turbine.id}
-                  onClick={() => setSelected(turbine)}
+                  onClick={() => setSelectedId(turbine.id)}
                 >
                   <TowerControl size={14} />
                   <strong>{turbine.id}</strong>
                   <small>
-                    {turbine.powerMW.toFixed(1)} MW · H{turbine.healthScore}
+                    {!isProduction || turbine.telemetryAvailable ? turbine.powerMW.toFixed(1) : "—"}{" "}
+                    MW · H{turbine.healthScore}
                   </small>
                 </button>
               ))}
@@ -917,23 +939,25 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
                 : "121.3°E · 31.0°N · 示意视图"}
             </small>
           </div>
-          <div className="farm-map__watermark">东海</div>
+          {!isProduction && <div className="farm-map__watermark">东海</div>}
           {positionedMapTurbines.length ? (
-            positionedMapTurbines.map(({ turbine, left, top }) => (
-              <button
-                key={turbine.id}
-                onClick={() => setSelected(turbine)}
-                className={cn("map-node", `map-node--${statusMeta[turbine.status].tone}`)}
-                style={{
-                  left: `${left}%`,
-                  top: `${top}%`,
-                }}
-                title={`${turbine.id} · ${statusMeta[turbine.status].label}`}
-              >
-                <TowerControl size={12} />
-                <span>{turbine.id}</span>
-              </button>
-            ))
+            <div className="farm-map__plot">
+              {positionedMapTurbines.map(({ turbine, left, top }) => (
+                <button
+                  key={turbine.id}
+                  onClick={() => setSelectedId(turbine.id)}
+                  className={cn("map-node", `map-node--${statusMeta[turbine.status].tone}`)}
+                  style={{
+                    left: `${left}%`,
+                    top: `${top}%`,
+                  }}
+                  title={`${turbine.id} · ${statusMeta[turbine.status].label}`}
+                >
+                  <TowerControl size={12} />
+                  <span>{turbine.id}</span>
+                </button>
+              ))}
+            </div>
           ) : (
             <div className="view-empty-state" role="status">
               当前筛选下没有可定位的地图资产。
@@ -946,7 +970,7 @@ export function WindFarmPage({ runtimeMode }: { readonly runtimeMode: OpenVigilR
         <TurbineDrawer
           turbine={selected}
           demo={runtimeMode === "demo"}
-          onClose={() => setSelected(null)}
+          onClose={() => setSelectedId(null)}
         />
       ) : null}
     </AppShell>
