@@ -908,445 +908,599 @@
   font-size: var(--font-secondary);
 }
 
-.scada-control-bar {
-  align-items: center;
-  background: var(--glass);
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--glass-shadow);
+/* Real-time monitoring */
+.scada-monitor {
+  --scada-muted: light-dark(#607490, #afbed6);
+  --scada-sky: #00a4ee;
+  --scada-green: #00bc87;
+  --scada-amber: #ff9900;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.scada-heading {
   display: flex;
-  gap: 14px;
-  margin-bottom: 9px;
-  min-height: 50px;
-  padding: 8px 11px;
-}
-.asset-selector {
-  align-items: center;
-  display: flex;
-  gap: 11px;
-}
-.asset-selector > span:not(.asset-selector__divider) {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-}
-.asset-selector small {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
-}
-.asset-selector strong {
-  font-family: var(--font-geist-mono);
+  align-items: end;
+  justify-content: space-between;
+  padding: 20px 0;
+  gap: 16px;
+  color: var(--scada-muted);
   font-size: var(--font-secondary);
 }
-.asset-selector select {
-  background: var(--surface-strong);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--foreground);
-  font-family: var(--font-geist-mono);
-  font-size: var(--font-secondary);
-  min-height: 28px;
-  padding: 3px 22px 3px 7px;
-}
-.asset-selector__divider {
-  background: var(--border);
-  height: 21px;
-  width: 1px;
-}
-.range-switcher {
-  align-items: center;
-  background: var(--surface-strong);
-  border-radius: 5px;
-  display: flex;
-  margin-left: auto;
-  padding: 2px;
-}
+.scada-heading nav,
+.scada-heading .page-header__copy > p,
+.scada-actions,
+.chart-actions,
+.range-switcher,
 .range-switcher button {
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  color: var(--foreground-subtle);
-  cursor: pointer;
-  font-size: var(--font-secondary);
-  height: 27px;
-  min-width: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.range-switcher button.active {
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  color: var(--foreground);
+.scada-heading nav,
+.scada-heading .page-header__copy > p,
+.scada-actions {
+  flex-wrap: wrap;
+  line-height: 16px;
+}
+.scada-heading nav strong {
+  color: var(--foreground-muted);
   font-weight: 650;
 }
-.stream-indicator {
-  align-items: center;
-  color: var(--success);
-  display: flex;
-  font-size: var(--font-metadata);
-  font-weight: 700;
-  gap: 5px;
-}
-.stream-indicator i {
-  background: var(--success);
+.scada-heading select {
+  background: var(--surface);
+  border: 1px solid var(--glass-edge);
   border-radius: 99px;
-  height: 6px;
-  width: 6px;
+  color: var(--foreground);
+  max-width: 100%;
+  padding: 3px 10px;
 }
-
+.stream-indicator {
+  font-size: var(--font-metadata);
+  border-left: 1px solid var(--border-strong);
+  padding-left: 8px;
+}
+.scada-heading h1 {
+  color: var(--foreground);
+  font-size: 30px;
+  margin: 6px 0 5px;
+  font-weight: 700;
+}
+.scada-heading .page-header__copy > p {
+  margin: 0;
+  font-size: var(--font-secondary);
+  color: inherit;
+  gap: 6px 10px;
+}
+.scada-monitor .status-badge {
+  max-width: 100%;
+  --accent: var(--scada-sky);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  padding: 0 10px;
+  gap: 6px;
+  font-weight: 600;
+  white-space: normal;
+}
+.scada-monitor .status-badge--success {
+  --accent: var(--scada-green);
+}
+.scada-monitor .status-badge--warning {
+  --accent: var(--scada-amber);
+}
+.scada-monitor .status-badge--offline {
+  --accent: var(--offline);
+}
+.scada-monitor .status-dot {
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.scada-actions {
+  flex: none;
+  justify-content: end;
+}
+.scada-monitor .button--sm {
+  height: 32px;
+  font-size: var(--font-secondary);
+  padding: 0 14px;
+  gap: 8px;
+}
+.scada-monitor .button--primary {
+  font-weight: 700;
+}
+.range-switcher {
+  background: color-mix(in srgb, var(--surface-strong) 58%, transparent);
+  border: 1px solid var(--glass-edge);
+  border-radius: 99px;
+  padding: 4px;
+  gap: 0;
+  backdrop-filter: var(--glass-blur);
+}
+.range-switcher button {
+  justify-content: center;
+  color: var(--foreground-subtle);
+  cursor: pointer;
+  min-height: 24px;
+  padding: 0 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 99px;
+  font-size: var(--font-secondary);
+  font-weight: 600;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.scada-monitor :is(.range-switcher button, .scada-live-grid button, .signal-row)::before {
+  content: none;
+}
+.range-switcher button:hover,
+.range-switcher button[aria-expanded="true"] {
+  background: var(--glass-inset);
+}
+.range-switcher button.active {
+  background: var(--glass-highlight);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
 .scada-live-grid {
   display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(5, 1fr);
-  margin-bottom: 9px;
+  gap: 12px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-bottom: 20px;
 }
-.scada-live-grid > div {
-  background: var(--glass);
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--glass-shadow);
+.scada-live-grid .card {
   display: flex;
   flex-direction: column;
-  padding: 11px 13px;
+  align-items: start;
+  padding: 16px;
+  color: var(--scada-muted);
+  font-size: var(--font-secondary);
+  line-height: 16px;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
 }
-.scada-live-grid span {
-  align-items: center;
-  color: var(--foreground-subtle);
-  display: flex;
-  font-size: var(--font-metadata);
-  gap: 5px;
+.scada-live-grid .card:hover:not(:disabled),
+.scada-live-grid .card[aria-pressed="true"]:not(.scada-live--warning) {
+  border-color: color-mix(in srgb, var(--scada-sky) 68%, var(--glass-edge));
+  box-shadow:
+    var(--glass-shadow),
+    0 0 0 1px color-mix(in srgb, var(--scada-sky) 46%, transparent);
 }
 .scada-live-grid strong {
-  font-size: 19px;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.035em;
-  margin-top: 8px;
+  color: var(--foreground);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 32px;
+  margin-top: 6px;
+  max-width: 100%;
 }
-.scada-live-grid strong small {
-  color: var(--foreground-subtle);
+.scada-live-grid small {
   font-size: var(--font-secondary);
+  margin-left: 4px;
   font-weight: 500;
-  margin-left: 3px;
+  color: var(--scada-muted);
+  letter-spacing: 0;
 }
 .scada-live-grid em {
-  color: var(--success);
   font-size: var(--font-metadata);
+  font-weight: 550;
+  margin-top: 4px;
+  color: var(--success);
   font-style: normal;
-  margin-top: 3px;
 }
-.scada-live--warning {
-  border-color: color-mix(in srgb, var(--warning) 42%, var(--border)) !important;
-  box-shadow: inset 0 2px var(--warning);
-}
-.scada-live--warning em {
+.scada-live-grid .scada-live--warning em {
   color: var(--warning);
 }
-
+.scada-live-grid button:disabled em {
+  color: var(--foreground-subtle);
+}
 .scada-layout {
   display: grid;
-  gap: 9px;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
 }
 .scada-chart-stack {
+  grid-column: span 2;
   display: grid;
-  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.scada-monitor :is(.scada-main-chart, .scada-correlation, .signals-panel) {
+  padding: 20px;
   min-width: 0;
 }
-.chart-actions {
-  align-items: center;
+.scada-monitor .card-header,
+.signals-panel__header {
   display: flex;
-  gap: 5px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.scada-monitor .eyebrow {
+  font-size: var(--font-metadata);
+  line-height: 17px;
+  letter-spacing: 0.05em;
+  font-weight: 650;
+  color: var(--primary);
+}
+.scada-monitor .card-header h2,
+.signals-panel__header h2 {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--foreground);
+  line-height: 24px;
+}
+.scada-main-chart .card-header h2 {
+  font-size: 18px;
+  line-height: 28px;
+}
+.scada-monitor .card-header p,
+.signals-panel__header p {
+  color: var(--scada-muted);
+  font-size: var(--font-secondary);
+  line-height: 16px;
+  margin: 0;
+}
+.chart-actions {
+  gap: 6px;
+}
+.chart-actions .button {
+  height: 28px;
+  width: 28px;
+}
+.scada-main-chart {
+  container-type: inline-size;
+  --trend-height: clamp(158px, 34.65cqi, 340px);
+}
+.scada-main-chart:fullscreen {
+  --trend-height: max(230px, 100dvh - 180px);
+  border-radius: 0;
+}
+.scada-chart-context,
+.scada-chart-context span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--foreground-subtle);
+  gap: 6px;
+  font-size: var(--font-secondary);
 }
 .scada-chart-context {
-  align-items: center;
-  border-bottom: 1px solid var(--border);
-  border-top: 1px solid var(--border);
-  color: var(--foreground-subtle);
-  display: flex;
-  font-size: var(--font-metadata);
-  gap: 17px;
-  margin: 0 20px;
-  padding: 8px 0;
+  gap: 12px;
 }
-.scada-chart-context > span {
-  align-items: center;
-  display: flex;
-  gap: 5px;
+.scada-chart-context i {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
 }
-.legend-line {
-  display: inline-block;
+.scada-chart-context span:first-child i {
   height: 2px;
   width: 14px;
 }
-.legend-line--signal {
-  background: var(--primary);
-}
-.legend-line--threshold {
-  border-top: 1px dashed var(--warning);
-}
-.legend-marker {
-  border-radius: 99px;
-  height: 6px;
-  width: 6px;
+.scada-chart-context .legend-line--threshold {
+  border-top: 1px dashed var(--scada-amber);
+  width: 14px;
+  height: 1px;
 }
 .legend-marker--anomaly {
-  background: var(--critical);
-}
-.legend-marker--ai {
-  background: var(--info);
-}
-.correlation-score {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
-}
-.correlation-score strong {
-  color: var(--info);
-  font-size: var(--font-secondary);
+  background: #f43f5e;
 }
 .correlation-chart-grid {
-  border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.correlation-chart-grid > div,
+.signal-row {
+  background: var(--glass-inset);
+  border-radius: 16px;
+  border: 1px solid var(--glass-edge);
+  min-width: 0;
 }
 .correlation-chart-grid > div {
-  min-width: 0;
-  padding: 9px 12px;
+  padding: 14px;
 }
-.correlation-chart-grid > div + div {
-  border-left: 1px solid var(--border);
+.correlation-chart-grid strong {
+  display: block;
+  line-height: 16px;
+  margin-bottom: 8px;
 }
-.correlation-chart-grid > div > span {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
+.event-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  font-size: var(--font-secondary);
+  color: var(--foreground-muted);
+  line-height: 16px;
+}
+.event-ribbon__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: color-mix(in srgb, var(--scada-sky) 15%, transparent);
+  color: var(--primary);
+  width: 36px;
+  height: 36px;
+  border-radius: 16px;
+}
+.event-ribbon > div {
+  flex: 1;
+}
+.event-ribbon > div > strong {
+  color: var(--primary-strong);
 }
 
 .signals-panel {
-  align-self: start;
-  max-height: 736px;
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
   position: sticky;
   top: 80px;
 }
-.signals-panel__header {
-  align-items: center;
-  display: flex;
-  justify-content: space-between;
-  padding: 15px 14px 10px;
-}
-.signals-panel__header h2 {
-  font-size: 13px;
-  margin: 3px 0 0;
-}
 .signals-panel__header > span {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
+  color: var(--scada-muted);
+  font-weight: 600;
+  font-size: var(--font-secondary);
 }
 .signal-search {
-  align-items: center;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  color: var(--foreground-subtle);
   display: flex;
+  align-items: center;
+  background: color-mix(in srgb, var(--glass-highlight) 75%, transparent);
+  border: 1px solid var(--glass-edge);
+  border-radius: 99px;
+  color: var(--scada-muted);
   gap: 6px;
-  height: 31px;
-  margin: 0 10px 8px;
-  padding: 0 8px;
+  min-height: 30px;
+  margin-bottom: 12px;
+  padding: 0 12px;
 }
 .signal-search input {
   background: transparent;
   border: 0;
   color: var(--foreground);
   font-size: var(--font-secondary);
-  min-width: 0;
   outline: 0;
-  width: 100%;
+  min-width: 0;
+  flex: 1;
+}
+.signal-search:focus-within {
+  outline: 2px solid var(--primary);
+}
+.signal-search input::placeholder {
+  color: var(--scada-muted);
 }
 .signal-list {
-  border-top: 1px solid var(--border);
-  max-height: 598px;
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 520px;
   overflow-y: auto;
+  gap: 8px;
+  padding-right: 4px;
+  scrollbar-width: thin;
 }
 .signal-row {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  color: var(--foreground);
-  cursor: pointer;
   display: flex;
+  align-items: center;
   gap: 8px;
-  min-height: 48px;
-  padding: 7px 11px;
   text-align: left;
-  width: 100%;
+  white-space: normal;
+  padding: 12px;
+  cursor: pointer;
+  box-shadow: none;
+  color: var(--foreground);
+}
+.signal-row--warning {
+  background: light-dark(rgb(255 251 235 / 75%), rgb(251 191 36 / 12%));
+  border-color: light-dark(rgb(253 213 101 / 75%), rgb(251 191 36 / 30%));
 }
 .signal-row:hover {
-  background: var(--surface-subtle);
+  background: var(--glass-highlight);
 }
-.signal-row--active {
-  background: var(--primary-soft);
-  box-shadow: inset 2px 0 var(--primary);
+.signal-row.signal-row--active {
+  background: var(--glass-highlight);
+  border-color: light-dark(#66caff, #228ccc);
+  box-shadow: var(--shadow-sm);
 }
-.signal-icon {
-  align-items: center;
-  background: var(--surface-strong);
-  border-radius: 4px;
-  color: var(--foreground-subtle);
-  display: flex;
-  height: 26px;
-  justify-content: center;
-  width: 26px;
-}
-.signal-icon--warning {
-  background: var(--warning-soft);
-  color: var(--warning);
+.scada-monitor .signal-list .signal-row:focus-visible {
+  outline-offset: -3px;
 }
 .signal-row__copy {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
+  line-height: 16px;
 }
-.signal-row__copy strong {
-  font-size: var(--font-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.signal-row small {
+  color: var(--scada-muted);
+  font-size: var(--font-metadata);
+  line-height: 16px;
 }
 .signal-row__copy small {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
-  margin-top: 2px;
+  font-family: var(--font-geist-mono), monospace;
 }
 .signal-row__value {
-  align-items: baseline;
   display: flex;
-  font-variant-numeric: tabular-nums;
-  gap: 2px;
-}
-.signal-row__value strong {
-  font-size: var(--font-secondary);
-}
-.signal-row__value small {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: end;
+  gap: 3px;
+  max-width: 45%;
 }
 .signal-quality {
-  background: var(--success);
-  border-radius: 99px;
-  height: 5px;
-  width: 5px;
+  height: 8px;
+  width: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--scada-green);
 }
-.signal-quality--warning {
-  background: var(--warning);
+.signal-row--warning .signal-quality {
+  background: var(--scada-amber);
 }
 .signals-panel__footer {
-  align-items: center;
-  color: var(--foreground-subtle);
   display: flex;
-  font-size: var(--font-metadata);
+  flex-wrap: wrap;
   justify-content: space-between;
-  padding: 9px 11px;
-}
-.signals-panel__footer > span:first-child {
-  align-items: center;
-  display: flex;
   gap: 4px;
-}
-.signals-panel__footer i {
-  background: var(--success);
-  border-radius: 99px;
-  height: 5px;
-  width: 5px;
-}
-.event-ribbon {
-  align-items: center;
-  background: var(--info-soft);
-  border: 1px solid color-mix(in srgb, var(--info) 18%, transparent);
-  border-radius: 7px;
-  display: flex;
-  gap: 10px;
-  margin-top: 9px;
-  padding: 10px 13px;
-}
-.event-ribbon__icon {
-  align-items: center;
-  background: color-mix(in srgb, var(--info) 14%, transparent);
-  border-radius: 5px;
-  color: var(--info);
-  display: flex;
-  height: 30px;
-  justify-content: center;
-  width: 30px;
-}
-.event-ribbon > span:nth-child(2) {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-}
-.event-ribbon small {
-  color: var(--info);
+  color: var(--scada-muted);
   font-size: var(--font-metadata);
-  font-weight: 700;
+  line-height: 17px;
+  border-top: 1px solid var(--border);
+  margin-top: 16px;
+  padding-top: 12px;
 }
-.event-ribbon strong {
-  font-size: var(--font-secondary);
-  margin-top: 3px;
+@container (max-width: 1050px) {
+  .scada-heading .page-header__copy > p {
+    flex-direction: column;
+    align-items: start;
+    row-gap: 10px;
+  }
+  .scada-actions {
+    flex: 0 0 44%;
+    justify-content: start;
+  }
+  .signal-row__copy small {
+    font-family: inherit;
+  }
 }
-.event-ribbon a {
-  align-items: center;
-  color: var(--info);
-  display: flex;
-  font-size: var(--font-secondary);
-  font-weight: 700;
-  gap: 4px;
+@container (max-width: 900px) {
+  .scada-monitor .signals-panel {
+    padding: 14px;
+  }
+  .signal-row {
+    padding: 10px;
+    gap: 6px;
+  }
+  .scada-main-chart .card-header__copy {
+    flex: 1 1 220px;
+  }
+  .signal-row__value {
+    flex-direction: column;
+    align-items: end;
+    gap: 0;
+  }
+  .scada-monitor .scada-custom-range {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .scada-monitor .scada-custom-range > span {
+    display: none;
+  }
 }
-
-@media (max-width: 1050px) {
+@media (max-width: 1023px) {
+  .scada-heading {
+    align-items: start;
+    flex-direction: column;
+  }
+  .scada-actions {
+    flex: auto;
+    justify-content: start;
+  }
+  .scada-chart-stack {
+    grid-column: auto;
+  }
   .scada-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scada-live-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .signals-panel {
-    max-height: none;
     position: static;
   }
-  .signal-list {
-    max-height: 480px;
+  .signal-row {
+    padding: 12px;
+  }
+  .stream-indicator {
+    border: 0;
+    padding: 0;
+  }
+  .signal-row__value {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 3px;
+  }
+}
+@container (max-width: 570px) {
+  .scada-heading {
+    padding: 16px 0;
+  }
+  .scada-main-chart .card-header__copy {
+    flex: auto;
+  }
+  .scada-monitor .card-header {
+    flex-direction: column;
+    align-items: start;
+  }
+  .scada-live-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .scada-live-grid strong {
+    font-size: 22px;
+  }
+  .scada-monitor :is(.scada-main-chart, .scada-correlation) {
+    padding: 14px;
+  }
+  .correlation-chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .event-ribbon {
+    flex-wrap: wrap;
+  }
+  .event-ribbon .button {
+    width: 100%;
+  }
+  .scada-monitor .scada-custom-range {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .scada-actions {
+    width: 100%;
+  }
+  .range-switcher {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .range-switcher button,
+  .scada-actions > button {
+    flex: 1;
+  }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .scada-monitor :is(.button, select, input, .range-switcher button) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .scada-actions {
+    flex-shrink: 1;
+  }
+  .range-switcher button {
+    padding: 0 6px;
+  }
+}
+@container (max-width: 318px) {
+  .range-switcher {
+    border-radius: 22px;
+  }
+  .range-switcher button {
+    flex-basis: 25%;
+  }
+  .scada-live-grid .card {
+    padding: 12px;
   }
 }
 @media (max-width: 760px) {
   .two-column-content,
   .health-detail-layout {
     grid-template-columns: 1fr;
-  }
-  .scada-live-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .correlation-chart-grid {
-    grid-template-columns: 1fr;
-  }
-  .correlation-chart-grid > div + div {
-    border-left: 0;
-    border-top: 1px solid var(--border);
-  }
-  .scada-control-bar {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .range-switcher {
-    margin-left: 0;
-    order: 3;
-    overflow-x: auto;
-    width: 100%;
-  }
-  .stream-indicator {
-    margin-left: auto;
-  }
-}
-@media (max-width: 500px) {
-  .scada-live-grid {
-    grid-template-columns: 1fr;
-  }
-  .asset-selector > span:nth-child(n + 2) {
-    display: none;
   }
 }

@@ -3,8 +3,8 @@
   display: grid;
   gap: 10px;
   grid-template-columns: minmax(150px, 0.7fr) auto minmax(150px, 0.7fr) auto minmax(220px, 1fr);
-  margin-bottom: 9px;
-  padding: 11px 13px;
+  margin-bottom: 20px;
+  padding: 16px;
 }
 .scada-custom-range label {
   color: var(--foreground-muted);
@@ -15,11 +15,12 @@
 .scada-custom-range input {
   background: var(--surface-subtle);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 12px;
   color: var(--foreground);
   font: inherit;
-  height: 31px;
-  padding: 0 8px;
+  height: 36px;
+  min-width: 0;
+  padding: 0 10px;
 }
 .scada-custom-range > span {
   color: var(--foreground-subtle);

@@ -1,31 +1,28 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
-  TriangleAlert as AlarmTriangle,
+  ArrowRight,
   CalendarDays,
   Download,
-  Gauge,
+  List,
   Maximize2,
-  Radio,
-  RefreshCcw,
+  Minimize2,
+  RefreshCw,
   Search,
-  Thermometer,
-  Wind,
-  Zap,
+  Sparkles,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
-import { PageHeader } from "@/components/layout/page-header";
 import { Button, Card, CardHeader, EmptyState } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
-import { getTurbine, turbine023 } from "@/lib/farm-data";
+import { getTurbine, turbine023, windFarm } from "@/lib/farm-data";
 import { apiGet } from "@/lib/api-client";
 import {
   getScadaHistory,
+  SCADA_HISTORY_RANGES,
   type ScadaHistoryRange,
   type ScadaHistorySnapshot,
 } from "@/lib/scada-history";
@@ -34,8 +31,6 @@ import { useRealtimeChannel } from "@/lib/use-realtime-channel";
 import { useProductionEvents } from "@/lib/use-production-events";
 import { cn } from "@/lib/utils";
 import { localizedMetricLabel } from "@/lib/ui-localization";
-
-const ranges: readonly ScadaHistoryRange[] = ["LIVE", "1H", "6H", "24H", "7D", "30D"];
 
 interface LiveScadaValue {
   readonly seriesId: string;
@@ -66,11 +61,14 @@ const fallbackSnapshot = (turbineId: string): ScadaHistorySnapshot => ({
   },
 });
 
-function toChartData(series: ScadaSeries, range: ScadaHistoryRange): TimeSeriesPoint[] {
+function toChartData(
+  series: ScadaSeries,
+  range: ScadaHistorySnapshot["meta"]["range"],
+): TimeSeriesPoint[] {
   return series.points.map((point) => ({
     timestamp: new Date(point.timestamp).toLocaleString("zh-CN", {
-      month: range === "7D" || range === "30D" ? "2-digit" : undefined,
-      day: range === "7D" || range === "30D" ? "2-digit" : undefined,
+      month: range === "7D" || range === "30D" || range === "CUSTOM" ? "2-digit" : undefined,
+      day: range === "7D" || range === "30D" || range === "CUSTOM" ? "2-digit" : undefined,
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
@@ -81,12 +79,249 @@ function toChartData(series: ScadaSeries, range: ScadaHistoryRange): TimeSeriesP
   }));
 }
 
-function metricIcon(metric: ScadaSeries["metric"]) {
-  if (metric.includes("temperature")) return Thermometer;
-  if (metric.includes("wind")) return Wind;
-  if (metric.includes("power")) return Zap;
-  if (metric.includes("speed")) return Gauge;
-  return Activity;
+const snapshots = [
+  { metric: "wind-speed", name: "风速", unit: "m/s", status: "正常范围" },
+  { metric: "active-power", name: "有功功率", unit: "MW", status: "已接收" },
+  { metric: "rotor-speed", name: "转子转速", unit: "rpm", status: "稳定" },
+  { metric: "generator-temperature", name: "发电机温度", unit: "°C", status: "正常" },
+  { metric: "main-bearing-vibration-rms", name: "主轴承振动", unit: "mm/s", status: "治理范围内" },
+] as const;
+
+const signalOrder: readonly string[] = [
+  "main-bearing-vibration-rms",
+  "main-bearing-temperature",
+  "active-power",
+  "wind-speed",
+  "rotor-speed",
+  "generator-temperature",
+  "gearbox-oil-temperature",
+  "tower-acceleration",
+];
+
+function signalRank(metric: string) {
+  const index = signalOrder.indexOf(metric);
+  return index === -1 ? signalOrder.length : index;
+}
+
+function SignalTrend({
+  series,
+  range,
+  height,
+  color,
+}: {
+  series: ScadaSeries;
+  range: ScadaHistorySnapshot["meta"]["range"];
+  height: number | string;
+  color: string;
+}) {
+  const points = useMemo(() => toChartData(series, range), [series, range]);
+  return (
+    <TimeSeriesChart
+      dashboard
+      data={points}
+      height={height}
+      signalColor={color}
+      unit={series.unit}
+      precision={series.precision}
+      threshold={series.thresholds[0]?.value}
+      primaryName={localizedMetricLabel(series.metric, series.label)}
+    />
+  );
+}
+
+function SignalPicker({
+  series,
+  selected,
+  onSelect,
+  quality,
+  source,
+}: {
+  series: readonly ScadaSeries[];
+  selected: ScadaSeries;
+  onSelect: (id: string) => void;
+  quality: number | null;
+  source: string;
+}) {
+  const [query, setQuery] = useState("");
+  const search = query.trim().toLowerCase();
+  const filtered = series
+    .filter((item) =>
+      [item.label, item.metric, localizedMetricLabel(item.metric, item.label)].some((text) =>
+        text.toLowerCase().includes(search),
+      ),
+    )
+    .sort((a, b) => signalRank(a.metric) - signalRank(b.metric));
+  return (
+    <Card className="signals-panel">
+      <div className="signals-panel__header">
+        <div>
+          <h2>测点变量</h2>
+          <p>SCADA 实时测点</p>
+        </div>
+        <span>{series.length} 个信号</span>
+      </div>
+      <label className="signal-search">
+        <Search size={14} />
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="搜索测点名称…"
+          aria-label="搜索测点"
+        />
+      </label>
+      <div className="signal-list">
+        {filtered.length ? (
+          filtered.map((item) => {
+            const warning = signalState(item) === "warning";
+            const active = item.id === selected.id;
+            return (
+              <button
+                key={item.id}
+                aria-pressed={active}
+                className={cn(
+                  "signal-row",
+                  active && "signal-row--active",
+                  warning && "signal-row--warning",
+                )}
+                onClick={() => onSelect(item.id)}
+              >
+                <span className="signal-row__copy">
+                  <strong>{localizedMetricLabel(item.metric, item.label)}</strong>
+                  <small>{item.metric}</small>
+                </span>
+                <span className="signal-row__value">
+                  <strong>{item.currentValue.toFixed(item.precision)}</strong>
+                  <small>{item.unit}</small>
+                </span>
+                <i
+                  className="signal-quality"
+                  aria-label={warning ? "告警越限" : "正常"}
+                  role="img"
+                />
+              </button>
+            );
+          })
+        ) : (
+          <EmptyState
+            icon={<Search size={20} />}
+            title="没有匹配测点"
+            description="尝试搜索风速、功率、温度或清空条件。"
+            action={
+              <Button size="sm" onClick={() => setQuery("")}>
+                清空搜索
+              </Button>
+            }
+          />
+        )}
+      </div>
+      <div className="signals-panel__footer">
+        <span>数据质量 {quality === null ? "—" : quality.toFixed(2) + "%"}</span>
+        <span>{source}</span>
+      </div>
+    </Card>
+  );
+}
+
+function MainTrend({
+  selected,
+  range,
+}: {
+  selected: ScadaSeries;
+  range: ScadaHistorySnapshot["meta"]["range"];
+}) {
+  const [showLegend, setShowLegend] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [fullscreenError, setFullscreenError] = useState(false);
+  const name = localizedMetricLabel(selected.metric, selected.label);
+  const warning = signalState(selected) === "warning";
+  const threshold = selected.thresholds[0]?.value;
+  const lineColor = warning ? "#0ea5e9" : "#10b981";
+  useEffect(() => {
+    const sync = () => setFullscreen(document.fullscreenElement?.id === "scada-main-chart");
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  async function toggleFullscreen() {
+    setFullscreenError(false);
+    try {
+      if (fullscreen) await document.exitFullscreen();
+      else await document.getElementById("scada-main-chart")?.requestFullscreen();
+    } catch {
+      setFullscreenError(true);
+    }
+  }
+  return (
+    <Card className="scada-main-chart" id="scada-main-chart">
+      <CardHeader
+        eyebrow={selected.metric.toUpperCase() + " · " + range}
+        title={name}
+        description={
+          <>
+            当前 {selected.currentValue.toFixed(selected.precision)} {selected.unit}
+            {threshold !== undefined && (
+              <>
+                {" "}
+                · 告警阈值 {threshold} {selected.unit}
+              </>
+            )}{" "}
+            · 正常范围 {selected.normalRange[0]}–{selected.normalRange[1]} {selected.unit}
+          </>
+        }
+        action={
+          <div className="chart-actions">
+            <StatusBadge
+              value={warning ? "warning" : "normal"}
+              label={warning ? "告警越限" : "运行正常"}
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-expanded={showLegend}
+              title="图例"
+              aria-label="图例"
+              onClick={() => setShowLegend((value) => !value)}
+            >
+              <List size={14} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              title={fullscreen ? "退出全屏" : "全屏"}
+              aria-label={fullscreen ? "退出全屏" : "全屏"}
+              onClick={() => void toggleFullscreen()}
+            >
+              {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </Button>
+          </div>
+        }
+      />
+      {fullscreenError && <p role="alert">浏览器无法切换全屏，请检查全屏权限。</p>}
+      {showLegend && (
+        <div className="scada-chart-context">
+          <span>
+            <i style={{ background: lineColor }} />
+            {name}
+          </span>
+          {threshold !== undefined && (
+            <span>
+              <i className="legend-line--threshold" />
+              告警阈值
+            </span>
+          )}
+          <span>
+            <i className="legend-marker--anomaly" />
+            异常点
+          </span>
+          <span>
+            <i style={{ background: lineColor }} />
+            AI 事件
+          </span>
+        </div>
+      )}
+      <SignalTrend series={selected} height="var(--trend-height)" color={lineColor} range={range} />
+    </Card>
+  );
 }
 
 function signalState(series: ScadaSeries) {
@@ -141,13 +376,26 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
       return () => window.clearTimeout(timer);
     }
   }, [assetQuery.data, turbineId]);
+  const isLive = range === "LIVE" && !customWindow;
   const scadaStream = useRealtimeChannel(
     "scada",
-    runtimeMode === "demo" && range === "LIVE" && turbineId === turbine023.id,
+    runtimeMode === "demo" && isLive && turbineId === turbine023.id,
   );
   const streamStatus = scadaStream.status;
   const liveFrame = scadaStream.frame;
-  const queryParameters = new URLSearchParams({ turbineId, range });
+
+  // Demo archives have fixed windows. Request the shortest one covering the start date.
+  const from = customWindow ? Date.parse(customWindow.from + "T00:00:00+08:00") : null;
+  const to = customWindow ? Date.parse(customWindow.to + "T23:59:59+08:00") : null;
+  const archiveDays = from === null ? 0 : (Date.parse(windFarm.lastUpdatedAt) - from) / 86_400_000;
+  const requestRange = !customWindow
+    ? range
+    : runtimeMode === "production" || archiveDays <= 1
+      ? "24H"
+      : archiveDays <= 7
+        ? "7D"
+        : "30D";
+  const queryParameters = new URLSearchParams({ turbineId, range: requestRange });
   if (customWindow) {
     queryParameters.set("from", `${customWindow.from}T00:00:00+08:00`);
     queryParameters.set("to", `${customWindow.to}T23:59:59+08:00`);
@@ -156,16 +404,16 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
     queryKey: ["scada-history", turbineId, range, customWindow, runtimeMode],
     queryFn: ({ signal }) =>
       apiGet<ScadaHistorySnapshot>(`/api/scada-history?${queryParameters}`, signal),
-    initialData: runtimeMode === "demo" ? () => getScadaHistory("24H", turbineId) : undefined,
+    initialData:
+      runtimeMode === "demo" ? () => getScadaHistory(requestRange, turbineId) : undefined,
     enabled: Boolean(turbineId),
-    refetchInterval: runtimeMode === "production" && range === "LIVE" ? 30_000 : false,
-    // The 24-hour fixture is an SSR/failure fallback, not fresh data for every range key.
+    refetchInterval: runtimeMode === "production" && isLive ? 30_000 : false,
+    // Always refresh the matching demo snapshot against the API.
     initialDataUpdatedAt: 0,
     staleTime: 0,
-    placeholderData: (previous) => previous,
   });
   const productionStream = useProductionEvents({
-    enabled: runtimeMode === "production" && range === "LIVE" && Boolean(turbineId),
+    enabled: runtimeMode === "production" && isLive && Boolean(turbineId),
     eventTypes: ["scada.sample.accepted"],
     cursorKey: "windops.production-events.scada.v1",
     minimumDispatchIntervalMs: 1_000,
@@ -178,19 +426,25 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
   });
   const scadaSnapshot = scadaQuery.data ?? fallbackSnapshot(turbineId);
   const availableSeries = useMemo(() => {
-    if (
-      runtimeMode === "production" ||
-      range !== "LIVE" ||
-      !liveFrame ||
-      !Array.isArray(liveFrame.data.values)
-    ) {
-      return scadaSnapshot.data;
+    const seriesForAsset = scadaSnapshot.data.filter(
+      (item) => item.turbineId === turbineId && item.points.length > 0,
+    );
+    if (runtimeMode === "demo" && from !== null && to !== null) {
+      return seriesForAsset.flatMap((item) => {
+        const points = item.points.filter((point) => {
+          const time = Date.parse(point.timestamp);
+          return time >= from && time <= to;
+        });
+        const last = points.at(-1);
+        return last ? [{ ...item, points, currentValue: last.value }] : [];
+      });
     }
+    if (!isLive || !liveFrame || !Array.isArray(liveFrame.data.values)) return seriesForAsset;
     const values = liveFrame.data.values as readonly LiveScadaValue[];
     const bySeries = new Map(values.map((value) => [value.seriesId, value]));
-    return scadaSnapshot.data.map((series) => {
+    return seriesForAsset.map((series) => {
       const update = bySeries.get(series.id);
-      if (!update) return series;
+      if (!update || update.turbineId !== turbineId) return series;
       return {
         ...series,
         currentValue: update.value,
@@ -206,12 +460,11 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
         ],
       };
     });
-  }, [liveFrame, range, runtimeMode, scadaSnapshot.data]);
+  }, [liveFrame, isLive, runtimeMode, scadaSnapshot.data, from, to, turbineId]);
   const initial =
     availableSeries.find((item) => item.metric === "main-bearing-vibration-rms") ??
     availableSeries[0];
   const [selectedId, setSelectedId] = useState(initial?.id ?? "");
-  const [query, setQuery] = useState("");
   const deepLinkApplied = useRef(false);
   useEffect(() => {
     if (deepLinkApplied.current) return;
@@ -247,35 +500,8 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
           id: turbineId,
           model: "权威资产台账",
         });
+  const missionId = runtimeMode === "demo" ? getTurbine(turbineId)?.currentMissionId : null;
   const selected = availableSeries.find((item) => item.id === selectedId) ?? initial;
-  const filtered = useMemo(
-    () =>
-      availableSeries.filter((item) =>
-        `${item.label} ${item.metric}`.toLowerCase().includes(query.toLowerCase()),
-      ),
-    [availableSeries, query],
-  );
-  if (!selected)
-    return (
-      <AppShell runtimeMode={runtimeMode} activePath="/scada">
-        <EmptyState
-          icon={<Activity size={24} />}
-          title={
-            scadaQuery.isLoading || assetQuery.isLoading ? "正在读取 SCADA" : "SCADA 数据不可用"
-          }
-          description={
-            scadaQuery.isError || assetQuery.isError
-              ? "权威时序服务当前不可用，生产模式不会回退到演示曲线。"
-              : "所选机组和时段内没有可渲染的受治理测点。"
-          }
-        />
-      </AppShell>
-    );
-  const threshold = selected.thresholds[0]?.value;
-  const activePower = availableSeries.find((item) => item.metric === "active-power");
-  const windSpeed = availableSeries.find((item) => item.metric === "wind-speed");
-  const rotorSpeed = availableSeries.find((item) => item.metric === "rotor-speed");
-  const generatorTemp = availableSeries.find((item) => item.metric === "generator-temperature");
   const bearingVibration = availableSeries.find(
     (item) => item.metric === "main-bearing-vibration-rms",
   );
@@ -290,6 +516,7 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
     : null;
 
   function exportCsv() {
+    if (!selected) return;
     const rows = [
       "timestamp,value,quality,is_anomaly,ai_event",
       ...selected.points.map((point) =>
@@ -306,416 +533,312 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${selected.turbineId}-${selected.metric}-${range}.csv`;
+    anchor.download = `${selected.turbineId}-${selected.metric}-${displayRange}.csv`;
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
+  const isProduction = runtimeMode === "production";
+  const loading = assetQuery.isLoading || scadaQuery.isLoading;
+  const failed = assetQuery.isError || scadaQuery.isError;
+  const displayRange = customWindow ? "CUSTOM" : range;
+  const streamDegraded =
+    isLive &&
+    (isProduction ? productionStream.status !== "connected" : streamStatus === "fallback");
+  const streamLabel = failed
+    ? isProduction
+      ? "权威时序服务不可用"
+      : "接口降级 · 本地快照"
+    : loading
+      ? "正在读取 SCADA"
+      : !selected
+        ? "暂无测点"
+        : isLive && isProduction
+          ? productionStream.status === "connected"
+            ? `TIMESCALEDB · SSE 游标 ${productionStream.cursor ?? "同步中"}`
+            : "TIMESCALEDB · SSE 重连中"
+          : isLive && streamStatus === "connected"
+            ? "WEBSOCKET 实时"
+            : isLive && streamStatus === "fallback"
+              ? "WEBSOCKET 回退 · API 快照"
+              : isProduction
+                ? "权威时序数据"
+                : "数据流正常";
+  const streamDetail =
+    isLive && isProduction
+      ? productionStream.status === "connected"
+        ? "权威事件驱动快照 · SSE"
+        : "权威快照 · 30 秒对账轮询"
+      : isLive && turbineId === turbine023.id
+        ? streamStatus === "connected"
+          ? "WebSocket 实时 · 1 秒"
+          : "实时快照 · 正在重连"
+        : (customWindow ? customWindow.from + " 至 " + customWindow.to : range) +
+          " · " +
+          scadaSnapshot.meta.interval;
+  const retry = () => {
+    if (assetQuery.isError || !turbineId) void assetQuery.refetch();
+    else void scadaQuery.refetch();
+  };
+
   return (
     <AppShell runtimeMode={runtimeMode} activePath="/scada">
-      <PageHeader
-        eyebrow="SCADA 数据平面"
-        title="实时监测"
-        description={`${turbine.id} · ${turbine.model} · 高频测点、阈值与 AI 事件联合监控`}
-        breadcrumb={["资产与监测", "实时监测", turbine.id]}
-        meta={
-          <>
-            <StatusBadge
-              value={
-                scadaQuery.isError || (runtimeMode === "demo" && streamStatus === "fallback")
-                  ? "degraded"
-                  : "running"
-              }
-              label={
-                scadaQuery.isError
-                  ? runtimeMode === "production"
-                    ? "权威时序服务不可用"
-                    : "接口降级 · 本地快照"
-                  : runtimeMode === "production" && range === "LIVE"
-                    ? productionStream.status === "connected"
-                      ? `TIMESCALEDB · SSE 游标 ${productionStream.cursor ?? "同步中"}`
-                      : "TIMESCALEDB · SSE 重连中"
-                    : range === "LIVE" && streamStatus === "connected"
-                      ? "WEBSOCKET 实时"
-                      : range === "LIVE" && streamStatus === "fallback"
-                        ? "WEBSOCKET 回退 · API 快照"
-                        : runtimeMode === "production"
-                          ? "权威时序数据"
-                          : "数据流正常"
-              }
-              tone={
-                scadaQuery.isError || (runtimeMode === "demo" && streamStatus === "fallback")
-                  ? "warning"
-                  : "success"
-              }
-              pulse={!scadaQuery.isError}
-            />
-            <span className="page-meta-text">
-              {availableSeries.length} / {availableSeries.length} 测点在线 · 快照{" "}
-              {new Date(scadaSnapshot.meta.snapshotAt).toLocaleTimeString("zh-CN", {
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: false,
-              })}
-            </span>
-          </>
-        }
-        actions={
-          <>
-            <Button variant="secondary" onClick={() => setCustomOpen((value) => !value)}>
-              <CalendarDays size={15} /> 自定义时段
-            </Button>
-            <Button variant="secondary" onClick={exportCsv}>
-              <Download size={15} /> 导出 CSV
+      <div className="scada-monitor">
+        <header className="scada-heading">
+          <div className="page-header__copy">
+            <nav aria-label="面包屑导航">
+              资产与监测 <span>/</span>{" "}
+              <strong aria-current="page">实时监测{!isProduction && " · " + turbine.id}</strong>
+              {isProduction && assetQuery.data?.data.length ? (
+                <select
+                  aria-label="选择生产监测资产"
+                  value={turbineId}
+                  onChange={(event) => {
+                    deepLinkApplied.current = true;
+                    setTurbineId(event.target.value);
+                    setSelectedId("");
+                    setCustomWindow(null);
+                  }}
+                >
+                  {assetQuery.data.data.map((asset) => (
+                    <option key={asset.id} value={asset.id}>
+                      {asset.id}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              {selected && (
+                <span className="stream-indicator">
+                  快照{" "}
+                  {new Date(scadaSnapshot.meta.snapshotAt).toLocaleTimeString("zh-CN", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: false,
+                  })}{" "}
+                  · {streamDetail}
+                </span>
+              )}
+            </nav>
+            <h1>实时监测</h1>
+            <p>
+              <StatusBadge
+                value={failed || streamDegraded ? "degraded" : selected ? "running" : "offline"}
+                label={
+                  streamLabel +
+                  (selected
+                    ? ` · ${availableSeries.length}/${availableSeries.length} 测点在线`
+                    : "")
+                }
+                pulse={Boolean(selected) && !failed && !streamDegraded}
+              />
+              <span>
+                {turbine.id && turbine.id + " · "}
+                {turbine.model} · 高频测点、阈值与 AI 事件联合监控
+              </span>
+            </p>
+          </div>
+          <div className="scada-actions">
+            <div className="range-switcher" role="group" aria-label="监测时段">
+              {SCADA_HISTORY_RANGES.map((item) => (
+                <button
+                  key={item}
+                  aria-pressed={displayRange === item}
+                  className={cn(displayRange === item && "active")}
+                  onClick={() => {
+                    setCustomWindow(null);
+                    setCustomOpen(false);
+                    setRange(item);
+                  }}
+                >
+                  {item}
+                </button>
+              ))}
+              <button
+                aria-label="自定义时段"
+                title="自定义时段"
+                aria-expanded={customOpen}
+                className={cn(customWindow && "active")}
+                onClick={() => setCustomOpen((value) => !value)}
+              >
+                <CalendarDays size={14} />
+              </button>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={exportCsv}
+              disabled={!selected || scadaQuery.isFetching}
+            >
+              <Download size={14} /> 导出 CSV
             </Button>
             <Button
+              size="sm"
               variant="primary"
-              loading={scadaQuery.isFetching}
-              onClick={() => void scadaQuery.refetch()}
+              loading={scadaQuery.isFetching || assetQuery.isFetching}
+              onClick={retry}
             >
-              <RefreshCcw size={15} /> 刷新数据
+              <RefreshCw size={14} /> 刷新数据
             </Button>
-          </>
-        }
-      />
+          </div>
+        </header>
 
-      {customOpen ? (
-        <Card className="scada-custom-range" role="region" aria-label="自定义 SCADA 时段">
-          <label>
-            开始日期
-            <input
-              type="date"
-              value={customFrom}
-              onChange={(event) => setCustomFrom(event.target.value)}
-            />
-          </label>
-          <span>→</span>
-          <label>
-            结束日期
-            <input
-              type="date"
-              value={customTo}
-              onChange={(event) => setCustomTo(event.target.value)}
-            />
-          </label>
-          <Button
-            variant="primary"
-            onClick={() => {
-              if (!customFrom || !customTo || customFrom > customTo) return;
-              setCustomWindow({ from: customFrom, to: customTo });
-              setCustomOpen(false);
-            }}
-            disabled={!customFrom || !customTo || customFrom > customTo}
-          >
-            应用范围
-          </Button>
-          <small>
-            {runtimeMode === "production"
-              ? "将按所选起止时间查询权威时序；后端依据跨度自动聚合。"
-              : "演示数据会按所选跨度自动采用 15 分钟、1 小时或 4 小时采样。"}
-          </small>
-        </Card>
-      ) : null}
-
-      <section className="scada-control-bar">
-        <div className="asset-selector">
-          <span>
-            <Radio size={15} />
-            <small>监测资产</small>
-            {runtimeMode === "production" ? (
-              <select
-                aria-label="选择生产监测资产"
-                value={turbineId}
-                onChange={(event) => {
-                  setTurbineId(event.target.value);
-                  setSelectedId("");
-                  setCustomWindow(null);
-                }}
-              >
-                {(assetQuery.data?.data ?? []).map((asset) => (
-                  <option key={asset.id} value={asset.id}>
-                    {asset.id}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <strong>{turbine.id}</strong>
-            )}
-          </span>
-          <span className="asset-selector__divider" />
-          <span>
-            <small>数据源</small>
-            <strong>
-              {selected.sourceId ?? (runtimeMode === "demo" ? "SCADA Gateway 01" : "—")}
-            </strong>
-          </span>
-        </div>
-        <div className="range-switcher">
-          {ranges.map((item) => (
-            <button
-              key={item}
-              onClick={() => {
-                setCustomWindow(null);
-                setRange(item);
-              }}
-              className={cn(range === item && !customWindow && "active")}
-            >
-              {item}
-            </button>
-          ))}
-        </div>
-        <span className="stream-indicator">
-          <i />{" "}
-          {range === "LIVE"
-            ? runtimeMode === "production"
-              ? productionStream.status === "connected"
-                ? "权威事件驱动快照 · SSE"
-                : "权威快照 · 30 秒对账轮询"
-              : streamStatus === "connected"
-                ? "WebSocket 实时 · 1 秒"
-                : "实时快照 · 正在重连"
-            : `${customWindow ? "CUSTOM" : range} · ${scadaSnapshot.meta.interval}`}
-        </span>
-      </section>
-
-      <section className="scada-live-grid">
-        <div>
-          <span>
-            <Wind size={14} /> 风速
-          </span>
-          <strong>
-            {windSpeed?.currentValue.toFixed(1) ?? (runtimeMode === "demo" ? "9.7" : "—")}
-            <small>m/s</small>
-          </strong>
-          <em>正常范围</em>
-        </div>
-        <div>
-          <span>
-            <Zap size={14} /> 有功功率
-          </span>
-          <strong>
-            {activePower?.currentValue.toFixed(2) ?? (runtimeMode === "demo" ? "5.34" : "—")}
-            <small>MW</small>
-          </strong>
-          <em>{activePower ? "已接收" : "无测点"}</em>
-        </div>
-        <div>
-          <span>
-            <Gauge size={14} /> 转子转速
-          </span>
-          <strong>
-            {rotorSpeed?.currentValue.toFixed(1) ?? (runtimeMode === "demo" ? "11.6" : "—")}
-            <small>rpm</small>
-          </strong>
-          <em>稳定</em>
-        </div>
-        <div>
-          <span>
-            <Thermometer size={14} /> 发电机温度
-          </span>
-          <strong>
-            {generatorTemp?.currentValue.toFixed(1) ?? (runtimeMode === "demo" ? "67.3" : "—")}
-            <small>°C</small>
-          </strong>
-          <em>正常</em>
-        </div>
-        <div className="scada-live--warning">
-          <span>
-            <Activity size={14} /> 轴承振动
-          </span>
-          <strong>
-            {bearingVibration?.currentValue.toFixed(bearingVibration.precision) ??
-              (runtimeMode === "demo" ? "4.81" : "—")}
-            <small>{bearingVibration?.unit ?? "mm/s"}</small>
-          </strong>
-          <em>
-            {bearingVibration
-              ? signalState(bearingVibration) === "warning"
-                ? "超过治理阈值"
-                : "治理范围内"
-              : "无测点"}
-          </em>
-        </div>
-      </section>
-
-      <section className="scada-layout">
-        <div className="scada-chart-stack">
-          <Card className="scada-main-chart" id="scada-main-chart">
-            <CardHeader
-              eyebrow={`${selected.metric.toUpperCase()} · ${customWindow ? "CUSTOM" : range}`}
-              title={localizedMetricLabel(selected.metric, selected.label)}
-              description={`正常范围 ${selected.normalRange[0]}–${selected.normalRange[1]} ${selected.unit} · 当前 ${selected.currentValue.toFixed(selected.precision)} ${selected.unit}`}
-              action={
-                <div className="chart-actions">
-                  <StatusBadge
-                    value={signalState(selected)}
-                    label={signalState(selected) === "normal" ? "正常" : "警告"}
-                  />
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label="全屏"
-                    title="将主趋势图切换为浏览器全屏"
-                    onClick={() =>
-                      void document.getElementById("scada-main-chart")?.requestFullscreen()
-                    }
-                  >
-                    <Maximize2 size={15} />
-                  </Button>
-                </div>
-              }
-            />
-            <div className="scada-chart-context">
-              <span>
-                <i className="legend-line legend-line--signal" />
-                {localizedMetricLabel(selected.metric, selected.label)}
-              </span>
-              <span>
-                <i className="legend-line legend-line--threshold" />
-                告警阈值
-              </span>
-              <span>
-                <i className="legend-marker legend-marker--anomaly" />
-                异常点
-              </span>
-              <span>
-                <i className="legend-marker legend-marker--ai" />
-                AI 事件
-              </span>
-            </div>
-            <TimeSeriesChart
-              data={toChartData(selected, range)}
-              height={340}
-              unit={selected.unit}
-              threshold={threshold}
-              primaryName={localizedMetricLabel(selected.metric, selected.label)}
-            />
-          </Card>
-          <Card className="scada-correlation">
-            <CardHeader
-              eyebrow="关联信号"
-              title="关联信号趋势"
-              description="主轴承温度与振动异常的时间相关性"
-              action={
-                <span className="correlation-score">
-                  相关度 <strong>{correlationScore?.toFixed(2) ?? "—"}</strong>
-                </span>
-              }
-            />
-            {bearingTemperature && anomalyScore ? (
-              <div className="correlation-chart-grid">
-                <div>
-                  <span>主轴承温度</span>
-                  <TimeSeriesChart
-                    data={toChartData(bearingTemperature, range)}
-                    height={150}
-                    unit={bearingTemperature.unit}
-                    threshold={bearingTemperature.thresholds[0]?.value}
-                    primaryName={bearingTemperature.label}
-                  />
-                </div>
-                <div>
-                  <span>异常得分</span>
-                  <TimeSeriesChart
-                    data={toChartData(anomalyScore, range)}
-                    height={150}
-                    unit={anomalyScore.unit}
-                    threshold={anomalyScore.thresholds[0]?.value}
-                    primaryName={anomalyScore.label}
-                  />
-                </div>
-              </div>
-            ) : (
-              <EmptyState
-                icon={<Activity size={20} />}
-                title="关联信号不足"
-                description="需要主轴承温度和异常得分测点后才能计算关联趋势。"
+        {customOpen ? (
+          <Card className="scada-custom-range" role="region" aria-label="自定义 SCADA 时段">
+            <label>
+              开始日期
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(event) => setCustomFrom(event.target.value)}
               />
-            )}
+            </label>
+            <span>→</span>
+            <label>
+              结束日期
+              <input
+                type="date"
+                value={customTo}
+                onChange={(event) => setCustomTo(event.target.value)}
+              />
+            </label>
+            <Button
+              variant="primary"
+              onClick={() => {
+                if (!customFrom || !customTo || customFrom > customTo) return;
+                setCustomWindow({ from: customFrom, to: customTo });
+                setCustomOpen(false);
+              }}
+              disabled={!customFrom || !customTo || customFrom > customTo}
+            >
+              应用范围
+            </Button>
+            <small>
+              {runtimeMode === "production"
+                ? "将按所选起止时间查询权威时序；后端依据跨度自动聚合。"
+                : "演示数据覆盖快照前 30 天，按所选日期筛选已有的采样点。"}
+            </small>
           </Card>
-        </div>
+        ) : null}
 
-        <Card className="signals-panel">
-          <div className="signals-panel__header">
-            <div>
-              <span className="eyebrow">测点变量</span>
-              <h2>SCADA 测点</h2>
-            </div>
-            <span>{availableSeries.length} 个信号</span>
-          </div>
-          <div className="signal-search">
-            <Search size={14} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索测点…"
-              aria-label="搜索测点"
+        {!selected ? (
+          <Card className="scada-empty">
+            <EmptyState
+              icon={<Activity size={24} />}
+              title={loading ? "正在读取 SCADA" : "SCADA 数据不可用"}
+              description={
+                failed
+                  ? isProduction
+                    ? "权威时序服务当前不可用，生产模式不会回退到演示曲线。"
+                    : "监测数据暂时不可用，请刷新重试。"
+                  : loading
+                    ? "正在获取监测资产与测点。"
+                    : "所选机组和时段内没有可渲染的受治理测点。"
+              }
             />
-          </div>
-          <div className="signal-list">
-            {filtered.length ? (
-              filtered.map((item) => {
-                const Icon = metricIcon(item.metric);
-                const state = signalState(item);
+          </Card>
+        ) : (
+          <>
+            <section className="scada-live-grid" aria-label="监测快照">
+              {snapshots.map(({ metric, unit, name, status }) => {
+                const item = availableSeries.find((series) => series.metric === metric);
+                const warning = item && signalState(item) === "warning";
                 return (
                   <button
-                    className={cn("signal-row", item.id === selected.id && "signal-row--active")}
-                    key={item.id}
-                    onClick={() => setSelectedId(item.id)}
+                    className={cn("card", warning && "scada-live--warning")}
+                    key={metric}
+                    disabled={!item}
+                    aria-pressed={selected.metric === metric}
+                    onClick={() => item && setSelectedId(item.id)}
                   >
-                    <span
-                      className={cn("signal-icon", state === "warning" && "signal-icon--warning")}
-                    >
-                      <Icon size={14} />
-                    </span>
-                    <span className="signal-row__copy">
-                      <strong>{localizedMetricLabel(item.metric, item.label)}</strong>
-                      <small>{item.metric}</small>
-                    </span>
-                    <span className="signal-row__value">
-                      <strong>{item.currentValue.toFixed(item.precision)}</strong>
-                      <small>{item.unit}</small>
-                    </span>
-                    <i
-                      className={cn(
-                        "signal-quality",
-                        state === "warning" && "signal-quality--warning",
-                      )}
-                    />
+                    <span>{name}</span>
+                    <strong>
+                      {item?.currentValue.toFixed(item.precision) ?? "—"}
+                      <small>{item?.unit ?? unit}</small>
+                    </strong>
+                    <em>{!item ? "无测点" : warning ? "超过告警阈值" : status}</em>
                   </button>
                 );
-              })
-            ) : (
-              <EmptyState
-                icon={<Search size={20} />}
-                title="没有匹配测点"
-                description="尝试搜索 Wind、Power、Temperature 或清空条件。"
+              })}
+            </section>
+            <section className="scada-layout">
+              <div className="scada-chart-stack">
+                <MainTrend selected={selected} range={displayRange} />
+                <Card className="scada-correlation">
+                  <CardHeader
+                    title="关联信号趋势"
+                    description="主轴承温度与振动异常的时间相关性"
+                    action={
+                      <StatusBadge
+                        value="info"
+                        label={"相关度 " + (correlationScore?.toFixed(2) ?? "—")}
+                      />
+                    }
+                  />
+                  {bearingTemperature && anomalyScore ? (
+                    <div className="correlation-chart-grid">
+                      <div>
+                        <strong>主轴承温度 ({bearingTemperature.unit})</strong>
+                        <SignalTrend
+                          series={bearingTemperature}
+                          height={62}
+                          range={displayRange}
+                          color="#f59e0b"
+                        />
+                      </div>
+                      <div>
+                        <strong>异常得分 (Anomaly Score)</strong>
+                        <SignalTrend
+                          series={anomalyScore}
+                          height={62}
+                          range={displayRange}
+                          color="#f43f5e"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon={<Activity size={20} />}
+                      title="关联信号不足"
+                      description="需要主轴承温度和异常得分测点后才能计算关联趋势。"
+                    />
+                  )}
+                </Card>
+                {missionId ? (
+                  <section className="card event-ribbon">
+                    <span className="event-ribbon__icon">
+                      <Sparkles size={18} />
+                    </span>
+                    <div>
+                      <strong>
+                        {turbine.id === turbine023.id ? "AI 事件 · 09:14:32" : "关联 Mission"}
+                      </strong>
+                      <div>
+                        {turbine.id === turbine023.id
+                          ? "振动与温升关联异常持续 37 分钟，已升级为 "
+                          : turbine.id + " · "}
+                        <strong>{missionId}</strong>
+                      </div>
+                    </div>
+                    <a
+                      className="button button--primary button--sm"
+                      href={`/missions/${encodeURIComponent(missionId)}`}
+                    >
+                      查看分析证据 <ArrowRight size={14} />
+                    </a>
+                  </section>
+                ) : null}
+              </div>
+              <SignalPicker
+                series={availableSeries}
+                selected={selected}
+                onSelect={setSelectedId}
+                quality={goodQualityPercent}
+                source={selected.sourceId || (isProduction ? "—" : "SCADA Gateway 01")}
               />
-            )}
-          </div>
-          <div className="signals-panel__footer">
-            <span>
-              <i /> 数据质量 {goodQualityPercent?.toFixed(2) ?? "—"}%
-            </span>
-            <span>{selected.sourceId ?? (runtimeMode === "demo" ? "Gateway 01" : "—")}</span>
-          </div>
-        </Card>
-      </section>
-
-      {runtimeMode === "demo" ? (
-        <section className="event-ribbon">
-          <span className="event-ribbon__icon">
-            <AlarmTriangle size={16} />
-          </span>
-          <span>
-            <small>AI 事件 · 09:14:32</small>
-            <strong>振动与温升关联异常持续 37 分钟，已升级为 MISSION-2026-0823</strong>
-          </span>
-          <Link href="/missions/MISSION-2026-0823">
-            查看分析证据 <Activity size={13} />
-          </Link>
-        </section>
-      ) : null}
+            </section>
+          </>
+        )}
+      </div>
     </AppShell>
   );
 }

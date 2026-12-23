@@ -37,21 +37,28 @@ function css(name: string, fallback: string) {
 }
 
 // Both ends of a 24-hour series can have the same label. Anchor events by sample index.
-function powerMarkers(data: TimeSeriesPoint[], primary: string, surface: string) {
+function powerMarkers(
+  data: TimeSeriesPoint[],
+  primary: string,
+  surface: string,
+  signal: boolean,
+  mini: boolean,
+) {
+  const anomalySize = signal ? Math.min(7, Math.max(3, 500 / data.length)) : 7;
   return data.flatMap((point, index) => {
     if (!point.aiEvent && !point.anomaly) return [];
     const coord = [index, point.value];
     const marker = {
       coord,
       name: point.aiEvent ? "AI 事件" : "异常",
-      symbolSize: point.aiEvent ? 9 : 7,
+      symbolSize: mini ? 3 : point.aiEvent ? 9 : anomalySize,
       itemStyle: {
         color: point.aiEvent ? primary : "#f43f5e",
         borderColor: surface,
-        borderWidth: 1.5,
+        borderWidth: mini ? 0.5 : signal ? 1 : 1.5,
       },
     };
-    return point.aiEvent
+    return point.aiEvent && !mini
       ? [{ coord, symbolSize: 18, itemStyle: { color: color.modifyAlpha(primary, 0.22) } }, marker]
       : [marker];
   });
@@ -86,9 +93,10 @@ export function TimeSeriesChart({
   primaryName = "当前值",
   compact = false,
   dashboard = false,
+  signalColor,
 }: {
   data: TimeSeriesPoint[];
-  height?: number;
+  height?: number | string;
   unit?: string;
   precision?: number;
   threshold?: number;
@@ -97,6 +105,7 @@ export function TimeSeriesChart({
   primaryName?: string;
   compact?: boolean;
   dashboard?: boolean;
+  signalColor?: string;
 }) {
   const elementRef = useRef<HTMLDivElement>(null);
   const [themeRevision, setThemeRevision] = useState(0);
@@ -110,22 +119,35 @@ export function TimeSeriesChart({
   useEffect(() => {
     if (!elementRef.current) return;
     const chart = init(elementRef.current);
+    const miniSignal = Boolean(signalColor && typeof height === "number" && height < 120);
     const text = css("--foreground-muted", "#647179");
     const grid = css("--chart-grid", "#e9edef");
-    const primary = css("--chart-line", "#00a4ee");
+    const primary = signalColor ?? css("--chart-line", "#00a4ee");
     const critical = css("--critical", "#c84545");
     const surface = css("--surface", "#fcfdff");
     const info = css("--info", "#3978b9");
-    const warning = css("--warning", "#b8790b");
+    const warning = signalColor ? "#f59e0b" : css("--warning", "#b8790b");
+    // Keep the selected signal's alarm line in view even for a quiet sample window.
+    type Extent = { min: number; max: number };
+    const bounds = ({ min, max }: Extent) => {
+      if (signalColor && threshold !== undefined) {
+        min = Math.min(min, threshold);
+        max = Math.max(max, threshold);
+      }
+      const padding = (max - min) * 0.16 || 5;
+      return { min: min - padding, max: max + padding };
+    };
 
     chart.setOption({
       animationDuration:
         dashboard && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450,
-      grid: compact
-        ? { left: 4, right: 4, top: 6, bottom: 2, containLabel: false }
-        : dashboard
-          ? { left: 22, right: 22, top: 20, bottom: 26 }
-          : { left: 12, right: 18, top: 36, bottom: 28, containLabel: true },
+      grid: miniSignal
+        ? { left: 16, right: 16, top: 12, bottom: 20 }
+        : compact
+          ? { left: 4, right: 4, top: 6, bottom: 2, containLabel: false }
+          : dashboard
+            ? { left: 22, right: 22, top: 20, bottom: 26 }
+            : { left: 12, right: 18, top: 36, bottom: 28, containLabel: true },
       legend:
         compact || !secondaryData
           ? undefined
@@ -180,7 +202,7 @@ export function TimeSeriesChart({
               fontSize: 11,
               margin: 10,
               ...(dashboard && {
-                interval: Math.max(0, Math.ceil((data.length - 1) / 6) - 1),
+                interval: Math.max(0, Math.ceil((data.length - 1) / (miniSignal ? 3 : 6)) - 1),
                 hideOverlap: true,
                 showMinLabel: true,
                 showMaxLabel: true,
@@ -192,8 +214,8 @@ export function TimeSeriesChart({
         show: !dashboard,
         scale: true,
         ...(dashboard && {
-          min: ({ min, max }: { min: number; max: number }) => min - ((max - min) * 0.16 || 5),
-          max: ({ min, max }: { min: number; max: number }) => max + ((max - min) * 0.16 || 5),
+          min: (extent: Extent) => bounds(extent).min,
+          max: (extent: Extent) => bounds(extent).max,
         }),
         splitNumber: compact ? 2 : 4,
         axisLabel: compact
@@ -216,7 +238,7 @@ export function TimeSeriesChart({
           showSymbol: dashboard && data.length === 1,
           smooth: dashboard ? 0.4 : 0.28,
           smoothMonotone: dashboard && data.length <= 25 ? "x" : undefined,
-          lineStyle: { color: primary, width: compact ? 1.5 : dashboard ? 2.5 : 2 },
+          lineStyle: { color: primary, width: compact || miniSignal ? 1.5 : dashboard ? 2.5 : 2 },
           areaStyle: {
             color: new graphic.LinearGradient(0, 0, 0, 1, [
               {
@@ -233,14 +255,15 @@ export function TimeSeriesChart({
               : {
                   silent: true,
                   symbol: "none",
-                  label: compact
-                    ? { show: false }
-                    : {
-                        formatter: `阈值 ${threshold} ${unit}`,
-                        color: warning,
-                        fontSize: 11,
-                        position: "insideEndTop",
-                      },
+                  label:
+                    compact || miniSignal
+                      ? { show: false }
+                      : {
+                          formatter: `阈值 ${threshold} ${unit}`,
+                          color: warning,
+                          fontSize: 11,
+                          position: signalColor ? "insideStartTop" : "insideEndTop",
+                        },
                   lineStyle: { color: warning, type: "dashed", width: 1 },
                   data: [{ yAxis: threshold }],
                 },
@@ -252,7 +275,7 @@ export function TimeSeriesChart({
                 symbolSize: 7,
                 label: { show: false },
                 data: dashboard
-                  ? powerMarkers(data, primary, surface)
+                  ? powerMarkers(data, primary, surface, Boolean(signalColor), miniSignal)
                   : [
                       ...data
                         .filter((point) => point.anomaly)
@@ -296,10 +319,12 @@ export function TimeSeriesChart({
     compact,
     dashboard,
     data,
+    height,
     primaryName,
     precision,
     secondaryData,
     secondaryName,
+    signalColor,
     themeRevision,
     threshold,
     unit,
