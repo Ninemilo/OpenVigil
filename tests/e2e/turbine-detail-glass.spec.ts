@@ -193,6 +193,17 @@ test.describe("turbine glass detail", () => {
     await expect(page.locator(".mission-callout")).toContainText("100%");
     await page.locator(".detail-tabs").getByText("文档").click();
     await expect(page.locator(".related-records")).toContainText("现场复测闭环案例");
+    await page.goto("/health");
+    await expect(page.locator(".health-selected-title")).toContainText("82 / 100");
+    await expect(page.locator(".health-selected-metrics strong").first()).toHaveText("0.42");
+    await expect(page.locator(".health-kpi-grid strong").nth(1)).toHaveText("1");
+    await page.getByRole("button", { name: "子系统", exact: true }).click();
+    await expect(
+      page
+        .locator(".health-subsystem-list > div")
+        .filter({ has: page.getByText("主轴承", { exact: true }) }),
+    ).toContainText("78 / 100");
+    await expect(page.locator(".health-featured-story")).toContainText("已闭环");
   });
 });
 
