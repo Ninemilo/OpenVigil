@@ -1,12 +1,13 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Clock3 } from "lucide-react";
 import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
+import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { Card, CardHeader } from "@/components/ui/primitives";
 import { localizedStatusLabel } from "@/lib/ui-localization";
-import { formatDurationMinutes } from "./dashboard-shared";
+import { formatDurationMinutes, formatTime } from "./dashboard-shared";
 
 // Use document navigation like the incident strip: vinext can intercept a client link
 // without opening the target page in a production build.
@@ -15,6 +16,102 @@ export function DashboardShortcut({ href, children }: { href: string; children: 
     <a className="text-link" href={href}>
       {children} <ArrowRight size={12} aria-hidden="true" />
     </a>
+  );
+}
+
+export const powerRanges = ["1H", "6H", "24H", "7D"] as const;
+export type PowerRange = (typeof powerRanges)[number];
+
+type DashboardPowerProps = {
+  data: TimeSeriesPoint[];
+  outputMW: number;
+  availability: number | null;
+} & (
+  | {
+      mode: "demo";
+      range: PowerRange;
+      onRangeChange: (range: PowerRange) => void;
+      deviation: string;
+    }
+  | { mode: "production"; coverage: number }
+);
+
+export function DashboardPower(props: DashboardPowerProps) {
+  const demo = props.mode === "demo";
+  return (
+    <Card className="panel panel--power">
+      <CardHeader
+        eyebrow={
+          <>
+            SCADA · {demo ? props.range : "24H"}
+            <StatusBadge value="info" label={demo ? "演示曲线" : "遥测曲线"} compact />
+          </>
+        }
+        title={demo ? "全场有功功率与 AI 事件标记" : "全场有功功率"}
+        description={
+          demo
+            ? "全场功率与 WT-023 异常节点（悬停或轻触查看读数）"
+            : "按 15 分钟桶聚合实际 active_power 遥测"
+        }
+        action={
+          demo && (
+            <div className="segmented" role="group" aria-label="功率趋势时间窗口">
+              {powerRanges.map((range) => (
+                <button
+                  type="button"
+                  className={props.range === range ? "active" : undefined}
+                  aria-pressed={props.range === range}
+                  onClick={() => props.onRangeChange(range)}
+                  key={range}
+                >
+                  {range}
+                </button>
+              ))}
+            </div>
+          )
+        }
+      />
+      <div className="chart-stat-row">
+        <span>
+          <small>当前输出</small>
+          <strong>{props.outputMW.toFixed(1)} MW</strong>
+        </span>
+        <span>
+          <small>{demo ? "预测偏差" : "时间桶覆盖"}</small>
+          <strong className={demo ? "positive" : undefined}>
+            {demo ? props.deviation : `${props.coverage}%`}
+          </strong>
+        </span>
+        <span>
+          <small>可利用率</small>
+          <strong>{props.availability == null ? "—" : `${props.availability.toFixed(1)}%`}</strong>
+        </span>
+      </div>
+      {props.data.length ? (
+        <TimeSeriesChart
+          dashboard
+          data={props.data}
+          height={demo ? 173 : 206}
+          primaryName="全场有功功率"
+          unit="MW"
+          threshold={demo ? 365 : undefined}
+        />
+      ) : (
+        <div className="view-empty-state">当前没有足够的功率遥测用于绘图。</div>
+      )}
+      {demo && (
+        <div className="chart-legend">
+          <span>
+            <i className="legend-dot legend-dot--anomaly" />
+            异常点
+          </span>
+          <span>
+            <i className="legend-dot legend-dot--ai" />
+            AI 协同事件
+          </span>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -192,6 +289,58 @@ export function FleetHealth({
         ))}
       </dl>
     </Card>
+  );
+}
+
+export function MissionPanel({
+  count,
+  description,
+  children,
+}: {
+  count: number;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <Card className="panel panel--missions">
+      <CardHeader
+        title="活跃 Missions"
+        description={description}
+        action={<DashboardShortcut href="/missions">全部 {count} 项</DashboardShortcut>}
+      />
+      <div className="mission-list">{children}</div>
+    </Card>
+  );
+}
+
+export function ActivityRow({
+  title,
+  detail,
+  actor,
+  timestamp,
+  icon,
+  tone = "in-progress",
+}: {
+  title: string;
+  detail: string;
+  actor: string;
+  timestamp: string;
+  icon: ReactNode;
+  tone?: "success" | "attention" | "in-progress" | "neutral";
+}) {
+  return (
+    <div className="activity-event">
+      <span className={`activity-event__icon activity-event__icon--${tone}`}>{icon}</span>
+      <div className="activity-event__copy">
+        <strong>{title}</strong>
+        <time dateTime={timestamp}>
+          <Clock3 size={12} aria-hidden="true" />
+          {formatTime(timestamp)}
+        </time>
+        <small title={detail}>{detail}</small>
+        <span>{actor}</span>
+      </div>
+    </div>
   );
 }
 

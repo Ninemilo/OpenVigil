@@ -36,6 +36,45 @@ function css(name: string, fallback: string) {
   return value || fallback;
 }
 
+// Both ends of a 24-hour series can have the same label. Anchor events by sample index.
+function powerMarkers(data: TimeSeriesPoint[], primary: string, surface: string) {
+  return data.flatMap((point, index) => {
+    if (!point.aiEvent && !point.anomaly) return [];
+    const coord = [index, point.value];
+    const marker = {
+      coord,
+      name: point.aiEvent ? "AI 事件" : "异常",
+      symbolSize: point.aiEvent ? 9 : 7,
+      itemStyle: {
+        color: point.aiEvent ? primary : "#f43f5e",
+        borderColor: surface,
+        borderWidth: 1.5,
+      },
+    };
+    return point.aiEvent
+      ? [{ coord, symbolSize: 18, itemStyle: { color: color.modifyAlpha(primary, 0.22) } }, marker]
+      : [marker];
+  });
+}
+
+function powerReadout(point: TimeSeriesPoint, unit: string) {
+  const row = document.createElement("div");
+  row.className = "power-readout";
+  const time = document.createElement("span");
+  time.textContent = point.timestamp;
+  const value = document.createElement("strong");
+  value.textContent = `${point.value.toFixed(1)} ${unit}`;
+  row.appendChild(time);
+  row.appendChild(value);
+  if (point.aiEvent || point.anomaly) {
+    const badge = document.createElement("span");
+    badge.className = point.aiEvent ? "power-readout__ai" : "power-readout__anomaly";
+    badge.textContent = point.aiEvent ? "AI 事件" : "异常点";
+    row.appendChild(badge);
+  }
+  return row;
+}
+
 export function TimeSeriesChart({
   data,
   height = 240,
@@ -45,6 +84,7 @@ export function TimeSeriesChart({
   secondaryName,
   primaryName = "当前值",
   compact = false,
+  dashboard = false,
 }: {
   data: TimeSeriesPoint[];
   height?: number;
@@ -54,6 +94,7 @@ export function TimeSeriesChart({
   secondaryName?: string;
   primaryName?: string;
   compact?: boolean;
+  dashboard?: boolean;
 }) {
   const elementRef = useRef<HTMLDivElement>(null);
   const [themeRevision, setThemeRevision] = useState(0);
@@ -71,21 +112,18 @@ export function TimeSeriesChart({
     const grid = css("--chart-grid", "#e9edef");
     const primary = css("--chart-line", "#00a4ee");
     const critical = css("--critical", "#c84545");
+    const surface = css("--surface", "#fcfdff");
     const info = css("--info", "#3978b9");
     const warning = css("--warning", "#b8790b");
 
-    const anomalies = data
-      .filter((point) => point.anomaly)
-      .map((point) => [point.timestamp, point.value]);
-    const aiEvents = data
-      .filter((point) => point.aiEvent)
-      .map((point) => [point.timestamp, point.value]);
-
     chart.setOption({
-      animationDuration: 450,
+      animationDuration:
+        dashboard && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450,
       grid: compact
         ? { left: 4, right: 4, top: 6, bottom: 2, containLabel: false }
-        : { left: 12, right: 18, top: 36, bottom: 28, containLabel: true },
+        : dashboard
+          ? { left: 22, right: 22, top: 20, bottom: 26 }
+          : { left: 12, right: 18, top: 36, bottom: 28, containLabel: true },
       legend:
         compact || !secondaryData
           ? undefined
@@ -106,19 +144,53 @@ export function TimeSeriesChart({
             borderWidth: 1,
             padding: 10,
             textStyle: { color: css("--foreground", "#182025"), fontSize: 12 },
+            ...(dashboard && {
+              confine: true,
+              transitionDuration: 0,
+              position: (
+                [x]: number[],
+                _params: unknown,
+                _element: unknown,
+                _rect: unknown,
+                size: { contentSize: number[]; viewSize: number[] },
+              ) => [Math.max(4, Math.min(x - 40, size.viewSize[0] - size.contentSize[0] - 4)), 4],
+              backgroundColor: color.modifyAlpha(surface, 0.9),
+              extraCssText:
+                "border-radius:16px;backdrop-filter:blur(16px);box-shadow:var(--shadow-sm)",
+              padding: [7, 12],
+              formatter: ([sample]: { dataIndex: number }[]) =>
+                sample && data[sample.dataIndex] ? powerReadout(data[sample.dataIndex], unit) : "",
+            }),
             valueFormatter: (value: unknown) => `${Number(value).toFixed(1)} ${unit}`,
           },
       xAxis: {
         type: "category",
         boundaryGap: false,
         data: data.map((point) => point.timestamp),
-        axisLine: { lineStyle: { color: grid } },
+        axisLine: { show: !dashboard, lineStyle: { color: grid } },
         axisTick: { show: false },
-        axisLabel: compact ? { show: false } : { color: text, fontSize: 11, margin: 10 },
+        axisLabel: compact
+          ? { show: false }
+          : {
+              color: text,
+              fontSize: 11,
+              margin: 10,
+              ...(dashboard && {
+                interval: Math.max(0, Math.ceil((data.length - 1) / 6) - 1),
+                hideOverlap: true,
+                showMinLabel: true,
+                showMaxLabel: true,
+              }),
+            },
       },
       yAxis: {
         type: "value",
+        show: !dashboard,
         scale: true,
+        ...(dashboard && {
+          min: ({ min, max }: { min: number; max: number }) => min - ((max - min) * 0.16 || 5),
+          max: ({ min, max }: { min: number; max: number }) => max + ((max - min) * 0.16 || 5),
+        }),
         splitNumber: compact ? 2 : 4,
         axisLabel: compact
           ? { show: false }
@@ -136,13 +208,19 @@ export function TimeSeriesChart({
           name: primaryName,
           type: "line",
           data: data.map((point) => point.value),
-          symbol: "none",
-          smooth: 0.28,
-          lineStyle: { color: primary, width: compact ? 1.5 : 2 },
+          symbol: dashboard ? "emptyCircle" : "none",
+          showSymbol: dashboard && data.length === 1,
+          smooth: dashboard ? 0.4 : 0.28,
+          smoothMonotone: dashboard && data.length <= 25 ? "x" : undefined,
+          lineStyle: { color: primary, width: compact ? 1.5 : dashboard ? 2.5 : 2 },
           areaStyle: {
             color: new graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: color.modifyAlpha(primary, compact ? 0.17 : 0.22) },
-              { offset: 1, color: color.modifyAlpha(primary, 0.01) },
+              {
+                offset: 0,
+                color: color.modifyAlpha(primary, compact ? 0.17 : dashboard ? 0.28 : 0.22),
+              },
+              ...(dashboard ? [{ offset: 0.7, color: color.modifyAlpha(primary, 0.06) }] : []),
+              { offset: 1, color: color.modifyAlpha(primary, dashboard ? 0 : 0.01) },
             ]),
           },
           markLine:
@@ -166,20 +244,27 @@ export function TimeSeriesChart({
             ? undefined
             : {
                 symbol: "circle",
+                silent: dashboard,
                 symbolSize: 7,
                 label: { show: false },
-                data: [
-                  ...anomalies.map(([xAxis, yAxis]) => ({
-                    coord: [xAxis, yAxis],
-                    itemStyle: { color: critical },
-                    name: "异常",
-                  })),
-                  ...aiEvents.map(([xAxis, yAxis]) => ({
-                    coord: [xAxis, yAxis],
-                    itemStyle: { color: info },
-                    name: "AI 事件",
-                  })),
-                ],
+                data: dashboard
+                  ? powerMarkers(data, primary, surface)
+                  : [
+                      ...data
+                        .filter((point) => point.anomaly)
+                        .map((point) => ({
+                          coord: [point.timestamp, point.value],
+                          itemStyle: { color: critical },
+                          name: "异常",
+                        })),
+                      ...data
+                        .filter((point) => point.aiEvent)
+                        .map((point) => ({
+                          coord: [point.timestamp, point.value],
+                          itemStyle: { color: info },
+                          name: "AI 事件",
+                        })),
+                    ],
               },
         },
         ...(secondaryData
@@ -203,7 +288,17 @@ export function TimeSeriesChart({
       observer.disconnect();
       chart.dispose();
     };
-  }, [compact, data, primaryName, secondaryData, secondaryName, themeRevision, threshold, unit]);
+  }, [
+    compact,
+    dashboard,
+    data,
+    primaryName,
+    secondaryData,
+    secondaryName,
+    themeRevision,
+    threshold,
+    unit,
+  ]);
 
   return (
     <div

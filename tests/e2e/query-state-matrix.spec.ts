@@ -546,6 +546,8 @@ test("dashboard names partial modules, preserves healthy modules, and recovers i
   await expect(page.locator(".panel--health")).toContainText("健康模块未返回可计算值");
   await expect(page.locator(".health-gauge__context")).toContainText("全场可利用率 —");
   await expect(page.locator('.health-gauge line[stroke="var(--border)"]')).toHaveCount(24);
+  const powerStats = page.locator(".panel--power .chart-stat-row strong");
+  await expect(powerStats.last()).toHaveText("—");
   const healthyPowerMetric = page.locator(".metric-card").filter({ hasText: "当前功率" });
   await expect(healthyPowerMetric).toContainText("8.4");
   await expect(page.locator(".system-health")).toHaveAttribute("data-health", "degraded");
@@ -560,6 +562,7 @@ test("dashboard names partial modules, preserves healthy modules, and recovers i
   await expect(page.locator(".health-gauge__reading strong")).toHaveText("82.5%");
   await expect(page.locator(".system-health")).toHaveAttribute("data-health", "ready");
   await expect(healthyPowerMetric).toContainText("8.4");
+  await expect(powerStats.last()).toHaveText("98.2%");
   await context.close();
 });
 

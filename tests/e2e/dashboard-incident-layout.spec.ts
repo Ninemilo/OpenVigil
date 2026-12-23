@@ -7,6 +7,12 @@ import {
   type Route,
 } from "@playwright/test";
 
+import {
+  applyServerWorkflowMutation,
+  initialServerWorkflowSnapshot,
+  serverWorkflowDemoPrincipals,
+} from "../../lib/server-workflow-contract";
+
 const baseURL = "http://127.0.0.1:4179";
 
 async function fulfillJson(route: Route, body: unknown) {
@@ -281,6 +287,104 @@ test("dashboard visuals keep their context links, SCADA switches and keyboard na
   await context.close();
 });
 
+test("power curve distinguishes readings a day apart and keeps zoom and event markers", async ({
+  browser,
+}) => {
+  const { context, page } = await demoPage(browser, 1440, 900);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const panel = page.locator(".panel--power");
+  const chart = panel.locator("canvas").first();
+  await expect(chart).toBeVisible();
+  await expect(panel.locator(".chart-stat-row strong")).toHaveText(["328.1 MW", "+1.7%", "96.8%"]);
+
+  const readout = panel.locator(".power-readout");
+  const box = (await chart.boundingBox())!;
+  expect((await panel.locator(".chart-legend").boundingBox())!.y).toBeGreaterThan(
+    box.y + box.height,
+  );
+  const inspect = (fraction: number) =>
+    chart.hover({ position: { x: 23 + fraction * (box.width - 46), y: box.height / 2 } });
+  await inspect(0);
+  await expect(readout.locator("strong")).toHaveText("294.3 MW");
+  const start = await readout.locator("span").first().innerText();
+  await inspect(1);
+  await expect(readout.locator("strong")).toHaveText("313.1 MW");
+  await expect(readout.locator("span").first()).toHaveText(start);
+  await expect(readout).toContainText("异常点");
+  await inspect(0.75);
+  await expect(readout).toContainText("AI 事件");
+  await expect(readout.locator("strong")).toHaveText("264.1 MW");
+  await inspect(0.5);
+  await page.mouse.wheel(0, -210);
+  await expect
+    .poll(async () => {
+      await inspect(0);
+      return readout.locator("span").first().textContent();
+    })
+    .not.toBe(start);
+  await context.close();
+});
+
+test("active Mission cards and the collaboration timeline follow the selected workflow", async ({
+  browser,
+}) => {
+  const { context, page } = await demoPage(browser, 1440, 900);
+  await page.goto("/");
+  const missions = page.locator(".dashboard-lower-grid .panel--missions");
+  const timeline = page.locator(".panel--activity");
+  const rows = missions.locator(".mission-list-row");
+  await expect(rows).toHaveCount(4);
+  const missionBox = (await missions.boundingBox())!;
+  const timelineBox = (await timeline.boundingBox())!;
+  expect(Math.abs(missionBox.y - timelineBox.y)).toBeLessThan(2);
+  expect(timelineBox.width / missionBox.width).toBeCloseTo(7 / 5, 1);
+  await expect(rows.first()).toContainText("WT-023 · 审核中 · 17 Agent");
+  await expect(rows.first().getByRole("progressbar")).toHaveAttribute("aria-valuenow", "72");
+  await expect(rows.last().locator(".mission-priority")).toHaveText("严重");
+  await expect(timeline.locator(".activity-event")).toHaveCount(6);
+  await expect(timeline.locator(".activity-event").first()).toContainText("工程审核通过");
+  await expect(timeline.locator(".activity-event").last()).toContainText("更新健康评分与异常证据");
+  await expect(timeline.locator(".activity-footer")).toContainText("等待值班总工程师批准方案 B");
+  await missions.getByRole("link", { name: "全部 10 项" }).click();
+  await expect(page).toHaveURL(/\/missions$/);
+  await page.goto("/");
+  await rows.nth(1).press("Enter");
+  await expect(page).toHaveURL(/\/missions\/MISSION-2026-0826$/);
+  await expect(page.locator("main")).toContainText("WT-033");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await timeline.getByRole("link", { name: "查看完整协作过程" }).click();
+  await expect(page).toHaveURL(/\/missions\/MISSION-2026-0823$/);
+
+  const approved = applyServerWorkflowMutation(
+    initialServerWorkflowSnapshot(),
+    {
+      action: "approve",
+      expectedRevision: 0,
+      selectedAlternativeId: "ALT-0823-B",
+      actor: serverWorkflowDemoPrincipals["demo-duty-chief"],
+      correlationId: "dashboard-approval",
+      idempotencyKey: "dashboard-approval",
+      reason: "确认安全作业窗口",
+      comment: "按方案 B 排程",
+    },
+    "2026-08-13T09:00:00+08:00",
+  );
+  await page.route("**/api/workflow/WT-023", (route) =>
+    fulfillJson(route, {
+      data: approved,
+      meta: { persistence: "ephemeral", writable: false },
+    }),
+  );
+  await page.goto("/");
+  await expect(rows.first().getByRole("progressbar")).toHaveAttribute("aria-valuenow", "84");
+  await expect(timeline.locator(".activity-event").first()).toContainText("维护方案已获人工批准");
+  await expect(timeline.locator(".activity-footer")).toContainText("启动 WO-20260823-017");
+  await expect(timeline.locator(".activity-footer")).not.toContainText("等待");
+  await context.close();
+});
+
 test("dashboard uses four KPI cards at 1280 and adapts to narrower screens", async ({
   browser,
 }, testInfo) => {
@@ -320,6 +424,23 @@ test("production uses the same incident-first structure for stable, single, and 
   await expect(multiple.page.locator(".health-counts dd")).toHaveText(["3", "1", "0", "0"]);
   await expect(multiple.page.locator(".health-gauge__context")).toContainText("97.8%");
   await expect(multiple.page.locator(".metric-card__value").last()).toContainText("3 告警");
+  await expect(multiple.page.locator(".panel--power .chart-stat-row strong")).toHaveText([
+    "18.4 MW",
+    "100%",
+    "97.8%",
+  ]);
+  const ledger = multiple.page.locator(".dashboard-lower-grid .panel--missions");
+  await expect(ledger.locator(".mission-list-row")).toContainText("WT-901 · REV 3");
+  await expect(ledger.getByRole("progressbar")).toHaveCount(0);
+  await expect(ledger.locator(".mission-list-row")).toHaveAttribute(
+    "href",
+    "/missions/MISSION-PROD-001",
+  );
+  const event = multiple.page.locator(".activity-event");
+  await expect(event).toContainText("mission.updated");
+  await expect(event).toContainText("已收集公开诊断证据");
+  await expect(event).toContainText("MISSION-PROD-001");
+  await expect(multiple.page.locator(".panel--activity")).not.toContainText("WT-023");
   await multiple.page.screenshot({
     path: testInfo.outputPath("dashboard-production-multiple-1440x900.png"),
     fullPage: true,

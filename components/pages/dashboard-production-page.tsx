@@ -4,7 +4,7 @@ import { Activity, Cpu, Bot, CalendarDays, HeartPulse, Download, Zap } from "luc
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
+import type { TimeSeriesPoint } from "@/components/charts/time-series-chart";
 import { MetricCard } from "@/components/data-display/metric-card";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { AppShell } from "@/components/layout/app-shell";
@@ -21,13 +21,15 @@ import { deriveQueryViewState, mergeRuntimeHealth, queryRuntimeHealth } from "@/
 
 import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
 import {
-  DashboardShortcut,
+  ActivityRow,
+  DashboardPower,
   FleetHealth,
   MetricBars,
+  MissionPanel,
   PowerSparkline,
   PriorityQueue,
 } from "./dashboard-panels";
-import { DashboardIncidentStrip, formatDurationMinutes, formatTime } from "./dashboard-shared";
+import { DashboardIncidentStrip, formatDurationMinutes } from "./dashboard-shared";
 
 type ProductionDashboardEnvelope = {
   readonly data: {
@@ -422,23 +424,13 @@ export function ProductionDashboardPage() {
       </section>
 
       <section className="dashboard-main-grid">
-        <Card className="panel panel--power">
-          <CardHeader
-            eyebrow="SCADA · 24H"
-            title="全场有功功率"
-            description="按 15 分钟桶聚合实际 active_power 遥测"
-          />
-          {powerChartData.length ? (
-            <TimeSeriesChart
-              data={powerChartData}
-              height={250}
-              primaryName="全场有功功率"
-              unit="MW"
-            />
-          ) : (
-            <div className="view-empty-state">当前没有足够的功率遥测用于绘图。</div>
-          )}
-        </Card>
+        <DashboardPower
+          mode="production"
+          data={powerChartData}
+          outputMW={fleet.current_power_mw}
+          coverage={fleet.energy_coverage_percent}
+          availability={availability}
+        />
 
         <FleetHealth
           score={fleet.average_health_score}
@@ -505,53 +497,40 @@ export function ProductionDashboardPage() {
       </section>
 
       <section className="dashboard-lower-grid">
-        <Card className="panel panel--missions">
-          <CardHeader
-            title="活跃 Missions"
-            description="来自持久化 Mission 台账"
-            action={<DashboardShortcut href="/missions">Mission 中心</DashboardShortcut>}
-          />
-          <div className="mission-list">
-            {snapshot.missions.map((mission) => (
-              <a className="mission-list-row" href={`/missions/${mission.id}`} key={mission.id}>
-                <span className="mission-priority" data-risk="high">
-                  M
-                </span>
-                <span className="mission-list-row__copy">
-                  <strong>{mission.title}</strong>
-                  <small>
-                    {mission.turbine_id} · REV {mission.revision}
-                  </small>
-                </span>
-                <StatusBadge
-                  value={mission.status}
-                  label={productionMissionLabel(mission.status)}
-                  compact
-                />
-              </a>
-            ))}
-            {!snapshot.missions.length ? (
-              <div className="view-empty-state">没有活跃 Mission。</div>
-            ) : null}
-          </div>
-        </Card>
+        <MissionPanel count={fleet.active_mission_count} description="来自持久化 Mission 台账">
+          {snapshot.missions.map((mission) => (
+            <a className="mission-list-row" href={`/missions/${mission.id}`} key={mission.id}>
+              <span className="mission-priority">M</span>
+              <span className="mission-list-row__copy">
+                <strong>{mission.title}</strong>
+                <small>
+                  {mission.turbine_id} · REV {mission.revision}
+                </small>
+              </span>
+              <StatusBadge
+                value={mission.status}
+                label={productionMissionLabel(mission.status)}
+                compact
+              />
+            </a>
+          ))}
+          {!snapshot.missions.length ? (
+            <div className="view-empty-state">没有活跃 Mission。</div>
+          ) : null}
+        </MissionPanel>
 
         <Card className="panel panel--activity">
           <CardHeader title="最近领域事件" description="使用持久化 sequence 作为可重放游标" />
           <div className="activity-stream">
             {snapshot.activity.map((event) => (
-              <div className="activity-event" key={event.sequence}>
-                <span className="activity-event__icon">
-                  <Bot size={12} />
-                </span>
-                <span className="activity-event__copy">
-                  <strong>{event.event_type}</strong>
-                  <small>
-                    {event.aggregate_type} · {event.aggregate_id} · {event.summary}
-                  </small>
-                </span>
-                <time>{formatTime(event.occurred_at)}</time>
-              </div>
+              <ActivityRow
+                key={event.sequence}
+                title={event.event_type}
+                detail={event.summary}
+                actor={`${event.aggregate_type} · ${event.aggregate_id}`}
+                timestamp={event.occurred_at}
+                icon={<Bot size={14} />}
+              />
             ))}
             {!snapshot.activity.length ? (
               <div className="view-empty-state">尚无领域事件。</div>

@@ -4,24 +4,20 @@ import {
   Activity,
   TriangleAlert as AlarmTriangle,
   ArrowRight,
-  Bot,
   CalendarDays,
   CheckCircle2,
-  CircleGauge,
   Clock3,
   ArrowUpRight,
   Cpu,
   HeartPulse,
   FileText,
   Sparkles,
-  Radio,
-  ShieldCheck,
-  TowerControl,
+  ShieldAlert,
   Zap,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
+import type { TimeSeriesPoint } from "@/components/charts/time-series-chart";
 import { MetricCard } from "@/components/data-display/metric-card";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { AppShell } from "@/components/layout/app-shell";
@@ -36,9 +32,10 @@ import {
   overlayClientMissions,
   overlayClientTurbines,
 } from "@/lib/client-workflow-overlays";
-import { getCurrentWorkflowAuditCycle } from "@/lib/demo-workflow";
+import { getCurrentWorkflowAuditCycle, getFeaturedMissionNarrative } from "@/lib/demo-workflow";
 import type { DemoWorkflowEvent } from "@/lib/demo-workflow";
 import { turbines, windFarm } from "@/lib/farm-data";
+import { resourceReviewAgentId } from "@/lib/operations-fixtures/shared-values";
 import { activityEvents, alarms, featuredMission, missions } from "@/lib/operations-data";
 import { weatherWindows, scadaSeries } from "@/lib/telemetry-data";
 import type { ActivityEvent, Mission } from "@/lib/types";
@@ -46,9 +43,13 @@ import { localizedMissionTitle, localizedSeverityLabel } from "@/lib/ui-localiza
 import { useDemoWorkflow } from "@/lib/use-demo-workflow";
 
 import {
+  ActivityRow,
+  DashboardPower,
   DashboardShortcut,
+  type PowerRange,
   FleetHealth,
   MetricBars,
+  MissionPanel,
   PowerSparkline,
   PriorityQueue,
 } from "./dashboard-panels";
@@ -64,19 +65,6 @@ const missionLabels: Record<Mission["status"], string> = {
   executing: "执行中",
   rejected: "已拒绝",
   completed: "已完成",
-};
-
-const activityIcons: Record<ActivityEvent["kind"], typeof Activity> = {
-  detection: AlarmTriangle,
-  analysis: Activity,
-  retrieval: Radio,
-  diagnosis: CircleGauge,
-  decision: ShieldCheck,
-  review: ShieldCheck,
-  approval: CheckCircle2,
-  "work-order": CalendarDays,
-  execution: TowerControl,
-  system: Bot,
 };
 
 const workflowActivityKinds: Record<DemoWorkflowEvent["kind"], ActivityEvent["kind"]> = {
@@ -110,10 +98,6 @@ function currentWorkflowActivity(events: readonly DemoWorkflowEvent[]): Activity
 }
 
 const alarmLevels = ["critical", "major", "warning", "minor", "info"];
-const powerRanges = ["1H", "6H", "24H", "7D"] as const;
-
-type PowerRange = (typeof powerRanges)[number];
-
 const powerRangePointCounts: Record<Exclude<PowerRange, "7D">, number> = {
   "1H": 5,
   "6H": 25,
@@ -163,6 +147,8 @@ function chartData(range: PowerRange): TimeSeriesPoint[] {
 
 export function DemoDashboardPage() {
   const workflow = useDemoWorkflow();
+  const { nextAction } = getFeaturedMissionNarrative(workflow);
+  const awaitingApproval = workflow.decisionStatus === "under-review" && !workflow.approval;
   const [powerRange, setPowerRange] = useState<PowerRange>("24H");
   const powerChartData = useMemo(() => chartData(powerRange), [powerRange]);
   const dayPower = useMemo(() => chartData("24H").map((point) => point.value), []);
@@ -375,54 +361,15 @@ export function DemoDashboardPage() {
       </section>
 
       <section className="dashboard-main-grid">
-        <Card className="panel panel--power">
-          <CardHeader
-            eyebrow={`SCADA · ${powerRange}`}
-            title="全场有功功率与 AI 事件标记"
-            description="汇总输出功率曲线与 WT-023 异常演化节点"
-            action={
-              <div className="segmented" aria-label="功率趋势时间窗口">
-                {powerRanges.map((range) => (
-                  <button
-                    type="button"
-                    className={powerRange === range ? "active" : undefined}
-                    aria-pressed={powerRange === range}
-                    onClick={() => setPowerRange(range)}
-                    key={range}
-                  >
-                    {range}
-                  </button>
-                ))}
-              </div>
-            }
-          />
-          <div className="chart-stat-row">
-            <span>
-              <small>当前输出</small>
-              <strong>{windFarm.currentPowerMW.toFixed(1)} MW</strong>
-            </span>
-            <span>
-              <small>预测偏差</small>
-              <strong className="positive">+1.7%</strong>
-            </span>
-            <span>
-              <small>可利用率</small>
-              <strong>96.8%</strong>
-            </span>
-            <span className="chart-legend">
-              <i className="legend-dot legend-dot--anomaly" />
-              异常点 <i className="legend-dot legend-dot--ai" />
-              AI 事件
-            </span>
-          </div>
-          <TimeSeriesChart
-            data={powerChartData}
-            height={224}
-            primaryName="全场有功功率"
-            unit="MW"
-            threshold={365}
-          />
-        </Card>
+        <DashboardPower
+          mode="demo"
+          data={powerChartData}
+          range={powerRange}
+          onRangeChange={setPowerRange}
+          outputMW={windFarm.currentPowerMW}
+          deviation="+1.7%"
+          availability={96.8}
+        />
 
         <FleetHealth
           score={workflowKpis.averageHealth}
@@ -535,45 +482,36 @@ export function DemoDashboardPage() {
       </section>
 
       <section className="dashboard-lower-grid">
-        <Card className="panel panel--missions">
-          <CardHeader
-            title="活跃 Missions"
-            description="诊断、审核与执行进度"
-            action={<DashboardShortcut href="/missions">Mission 中心</DashboardShortcut>}
-          />
-          <div className="mission-list">
-            {activeMissions.slice(0, 4).map((mission) => (
-              <a className="mission-list-row" href={`/missions/${mission.id}`} key={mission.id}>
-                <span className="mission-priority" data-risk={mission.severity}>
-                  {localizedSeverityLabel(mission.severity).slice(0, 1)}
-                </span>
-                <span className="mission-list-row__copy">
-                  <strong>{localizedMissionTitle(mission.title)}</strong>
-                  <small>
-                    <span className="mono">{mission.turbineId}</span> ·{" "}
-                    {missionLabels[mission.status]}
-                  </small>
-                </span>
-                <span className="mission-list-row__progress">
-                  <span>{mission.progressPercent}%</span>
-                  <Progress
-                    value={mission.progressPercent}
-                    tone={
-                      mission.severity === "critical" || mission.severity === "high"
-                        ? "warning"
-                        : "info"
-                    }
-                  />
-                </span>
-              </a>
-            ))}
-          </div>
-        </Card>
+        <MissionPanel
+          count={workflowKpis.activeMissionCount}
+          description="诊断、审核与执行进度实时追踪"
+        >
+          {activeMissions.slice(0, 4).map((mission) => (
+            <a
+              className="mission-list-row"
+              data-risk={mission.severity}
+              href={`/missions/${mission.id}`}
+              key={mission.id}
+            >
+              <span className="mission-priority">{localizedSeverityLabel(mission.severity)}</span>
+              <span className="mission-list-row__copy">
+                <strong>{localizedMissionTitle(mission.title)}</strong>
+                <small>
+                  {mission.turbineId} · {missionLabels[mission.status]} · {mission.agentIds.length}{" "}
+                  Agent
+                </small>
+              </span>
+              <strong className="mission-list-row__progress">{mission.progressPercent}%</strong>
+              <Progress value={mission.progressPercent} label={`${mission.turbineId} 任务进度`} />
+            </a>
+          ))}
+          {!activeMissions.length && <div className="view-empty-state">没有活跃 Mission。</div>}
+        </MissionPanel>
 
         <Card className="panel panel--activity">
           <CardHeader
-            title="WT-023 协作时间线"
-            description="仅显示结构化执行摘要，不展示隐藏推理"
+            title={`${featuredMission.turbineId} 多 Agent 协作时间线`}
+            description={`仅展示结构化可审计执行摘要 · ${featuredMission.id}`}
             action={
               <StatusBadge
                 value="working"
@@ -586,30 +524,47 @@ export function DemoDashboardPage() {
           />
           <div className="activity-stream">
             {latestActivity.map((event) => {
-              const Icon = activityIcons[event.kind];
               const agent = event.agentId ? agents.find((item) => item.id === event.agentId) : null;
+              const attention = event.outcome === "attention";
+              const informational =
+                event.kind === "decision" || event.agentId === resourceReviewAgentId;
               return (
-                <div className="activity-event" key={event.id}>
-                  <span className={`activity-event__icon activity-event__icon--${event.outcome}`}>
-                    <Icon size={14} />
-                  </span>
-                  <span className="activity-event__copy">
-                    <strong>{event.title}</strong>
-                    <small>{event.detail}</small>
-                    <span>
-                      {agent
-                        ? agentDisplayName(agent.id, agent.shortName)
-                        : agentDisplayName(event.agentId ?? "", event.actorLabel)}
-                    </span>
-                  </span>
-                  <time>{formatTime(event.timestamp)}</time>
-                </div>
+                <ActivityRow
+                  key={event.id}
+                  title={event.title}
+                  detail={event.detail}
+                  timestamp={event.timestamp}
+                  actor={
+                    agent
+                      ? agentDisplayName(agent.id, agent.shortName)
+                      : agentDisplayName(event.agentId ?? "", event.actorLabel)
+                  }
+                  tone={informational && event.outcome === "success" ? "neutral" : event.outcome}
+                  icon={
+                    attention ? (
+                      <ShieldAlert size={14} />
+                    ) : event.outcome === "success" ? (
+                      <CheckCircle2 size={14} />
+                    ) : (
+                      <Activity size={14} />
+                    )
+                  }
+                />
               );
             })}
           </div>
-          <a className="panel-footer-link" href={`/missions/${featuredMission.id}`}>
-            查看完整协作过程 <ArrowRight size={13} />
-          </a>
+          <div className="activity-footer">
+            <span>
+              {awaitingApproval ? <AlarmTriangle size={14} /> : <ArrowRight size={14} />}
+              {awaitingApproval ? "当前卡点：等待值班总工程师批准方案 B" : `下一步：${nextAction}`}
+            </span>
+            <a
+              className="button button--primary button--sm"
+              href={`/missions/${featuredMission.id}`}
+            >
+              查看完整协作过程 <ArrowRight size={14} />
+            </a>
+          </div>
         </Card>
       </section>
     </AppShell>
