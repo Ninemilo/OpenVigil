@@ -10,6 +10,8 @@ import {
   CircleGauge,
   Clock3,
   ArrowUpRight,
+  Cpu,
+  HeartPulse,
   FileText,
   Sparkles,
   Radio,
@@ -18,7 +20,6 @@ import {
   Zap,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import Link from "next/link";
 
 import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
 import { MetricCard } from "@/components/data-display/metric-card";
@@ -44,6 +45,13 @@ import type { ActivityEvent, Mission } from "@/lib/types";
 import { localizedMissionTitle, localizedSeverityLabel } from "@/lib/ui-localization";
 import { useDemoWorkflow } from "@/lib/use-demo-workflow";
 
+import {
+  DashboardShortcut,
+  FleetHealth,
+  MetricBars,
+  PowerSparkline,
+  PriorityQueue,
+} from "./dashboard-panels";
 import { DashboardIncidentStrip, formatDurationMinutes, formatTime } from "./dashboard-shared";
 
 const missionLabels: Record<Mission["status"], string> = {
@@ -101,6 +109,7 @@ function currentWorkflowActivity(events: readonly DemoWorkflowEvent[]): Activity
     .reverse();
 }
 
+const alarmLevels = ["critical", "major", "warning", "minor", "info"];
 const powerRanges = ["1H", "6H", "24H", "7D"] as const;
 
 type PowerRange = (typeof powerRanges)[number];
@@ -152,64 +161,6 @@ function chartData(range: PowerRange): TimeSeriesPoint[] {
   });
 }
 
-function MetricBars({
-  values,
-  label,
-  striped = false,
-}: {
-  values: number[];
-  label: string;
-  striped?: boolean;
-}) {
-  const max = Math.max(1, ...values);
-  return (
-    <div
-      className={striped ? "metric-bars metric-bars--striped" : "metric-bars"}
-      title={label}
-      aria-hidden="true"
-    >
-      {values.map((value, i) => (
-        <span key={i} style={{ height: `${(100 * value) / max}%` }} />
-      ))}
-    </div>
-  );
-}
-
-function PowerSparkline({ values }: { values: number[] }) {
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const range = Math.max(1, Math.max(...values) - min);
-  const points = values
-    .map(
-      (value, index) =>
-        `${(index * 150) / (values.length - 1)},${30 - (27 * (value - min)) / range}`,
-    )
-    .join(" ");
-  return (
-    <svg
-      className="power-sparkline"
-      viewBox="0 0 150 34"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="power-fill" x2="0" y2="1">
-          <stop stopColor="currentColor" stopOpacity=".32" />
-          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <polygon points={`0,34 ${points} 150,34`} fill="url(#power-fill)" />
-      <polyline
-        points={points}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
-  );
-}
-
 export function DemoDashboardPage() {
   const workflow = useDemoWorkflow();
   const [powerRange, setPowerRange] = useState<PowerRange>("24H");
@@ -239,19 +190,17 @@ export function DemoDashboardPage() {
   ).length;
   const faulted = displayTurbines.filter((turbine) => turbine.status === "critical").length;
   const activeAgents = workflowKpis.activeAgentCount;
-  const criticalAlarms = displayAlarms
-    .filter(
-      (alarm) =>
-        alarm.status !== "resolved" &&
-        (alarm.severity === "critical" || alarm.severity === "major"),
-    )
+  const activeAlarms = displayAlarms
+    .filter((alarm) => alarm.status !== "resolved" && alarm.status !== "suppressed")
     .sort(
       (left, right) =>
-        (left.severity === "critical" ? 0 : 1) - (right.severity === "critical" ? 0 : 1) ||
+        alarmLevels.indexOf(left.severity) - alarmLevels.indexOf(right.severity) ||
         right.durationMinutes - left.durationMinutes ||
         left.id.localeCompare(right.id),
-    )
-    .slice(0, 4);
+    );
+  const criticalAlarms = activeAlarms.filter(
+    (alarm) => alarm.severity === "critical" || alarm.severity === "major",
+  );
   const activeMissions = displayMissions.filter((mission) => mission.status !== "completed");
   const baselineActivity = activityEvents.filter(
     (event) =>
@@ -264,21 +213,16 @@ export function DemoDashboardPage() {
     ...currentWorkflowActivity(workflow.auditTrail),
     ...baselineActivity.slice(-6).reverse(),
   ].slice(0, 6);
-  const statusSummary = [
-    { label: "运行", value: running, tone: "success" },
-    {
-      label: "预警",
-      value: displayTurbines.filter((turbine) => turbine.status === "warning").length,
-      tone: "warning",
-    },
-    { label: "故障", value: faulted, tone: "critical" },
-    {
-      label: "维护",
-      value: displayTurbines.filter((turbine) => turbine.status === "maintenance").length,
-      tone: "maintenance",
-    },
-    { label: "离线", value: offline, tone: "offline" },
-  ];
+  const highPriorityTurbines = new Set(criticalAlarms.map((alarm) => alarm.turbineId)).size;
+  const averageWind =
+    displayTurbines.reduce((sum, t) => sum + t.windSpeedMps, 0) / displayTurbines.length;
+  const statusSummary = {
+    running,
+    warning: displayTurbines.filter((t) => t.status === "warning").length,
+    critical: faulted,
+    maintenance: displayTurbines.filter((t) => t.status === "maintenance").length,
+    offline,
+  };
   const highestPriorityAlarm = criticalAlarms[0];
   const incidentTurbine = highestPriorityAlarm
     ? displayTurbines.find((turbine) => turbine.id === highestPriorityAlarm.turbineId)
@@ -320,9 +264,9 @@ export function DemoDashboardPage() {
           <>
             <StatusBadge value="running" label="全场数据正常" tone="success" pulse />
             <span className="page-meta-text">2026年8月13日 星期四 · 白班</span>
-            <Link className="page-meta-text" href="/work-orders" title="打开工单排程">
+            <a className="page-meta-text" href="/work-orders" title="打开工单排程">
               <CalendarDays size={13} /> 运行日历
-            </Link>
+            </a>
           </>
         }
         actions={
@@ -368,17 +312,20 @@ export function DemoDashboardPage() {
 
       <section className="metrics-grid" aria-label="关键运行指标">
         <MetricCard
-          label="当前功率"
+          label="当前全场有功功率"
+          href="/scada"
           visual={<PowerSparkline values={dayPower} />}
           value={windFarm.currentPowerMW.toFixed(1)}
           unit="MW"
           change={4.8}
           changeLabel="较上一小时"
-          icon={<Zap size={15} />}
+          aside={`装机 ${windFarm.totalCapacityMW} MW`}
+          icon={<Zap size={18} />}
           tone="info"
         />
         <MetricCard
-          label="24h 电量"
+          label="24h 累计发电量"
+          href="/wind-farms"
           visual={
             <MetricBars label="近 24 小时发电量 · 每 3 小时" values={energyIntervals} striped />
           }
@@ -386,60 +333,32 @@ export function DemoDashboardPage() {
           unit="GWh"
           change={2.1}
           changeLabel="较昨日同期"
-          icon={<Activity size={15} />}
+          aside={`平均风速 ${averageWind.toFixed(1)} m/s`}
+          icon={<Activity size={18} />}
         />
         <MetricCard
-          label="运行机组"
+          label="并网运行机组"
+          href="/wind-farms"
           visual={
             <MetricBars
-              label="各组运行台数 · 按机组编号每 8 台一组"
-              values={turbineGroups.map((group) => group.filter(isOperating).length)}
+              paired
+              label="各组并网台数与非正常运行台数 · 按机组编号每 8 台一组"
+              values={turbineGroups.flatMap((group) => [
+                group.filter(isOperating).length,
+                group.filter((t) => t.status !== "running").length,
+              ])}
             />
           }
-          value={`${operating} / ${displayTurbines.length}`}
-          detail={`${running} 台正常 · ${displayTurbines.length - operating - offline} 台维护`}
-          icon={<TowerControl size={15} />}
+          value={String(operating)}
+          unit={`/ ${displayTurbines.length}`}
+          detail={`${running} 正常 · ${statusSummary.warning} 预警 · ${faulted} 故障`}
+          aside={`${offline} 离线`}
+          icon={<HeartPulse size={18} />}
           tone="success"
         />
         <MetricCard
-          label="平均健康度"
-          visual={
-            <MetricBars
-              label="各组平均健康分 · 按机组编号每 8 台一组"
-              values={turbineGroups.map(
-                (group) => group.reduce((sum, t) => sum + t.healthScore, 0) / group.length,
-              )}
-            />
-          }
-          value={workflowKpis.averageHealth.toFixed(1)}
-          unit="%"
-          change={-0.6}
-          changeLabel="过去 7 日"
-          icon={<CircleGauge size={15} />}
-          tone="warning"
-        />
-        <MetricCard
-          label="活跃告警"
-          visual={
-            <MetricBars
-              label="活跃告警数 · 严重、重要、警告、次要、信息"
-              values={["critical", "major", "warning", "minor", "info"].map(
-                (level) =>
-                  displayAlarms.filter(
-                    (alarm) =>
-                      alarm.severity === level &&
-                      !["resolved", "suppressed"].includes(alarm.status),
-                  ).length,
-              )}
-            />
-          }
-          value={String(workflowKpis.activeAlarmCount)}
-          detail={`${criticalAlarms.length} 条高优先级`}
-          icon={<AlarmTriangle size={15} />}
-          tone="critical"
-        />
-        <MetricCard
-          label="活跃 Missions"
+          label="活跃 AI Missions / 告警"
+          href="/agents"
           visual={
             <MetricBars
               label="各活跃 Mission 的执行进度"
@@ -447,9 +366,11 @@ export function DemoDashboardPage() {
             />
           }
           value={String(workflowKpis.activeMissionCount)}
-          detail={`${activeAgents} 个 Agent 活跃`}
-          icon={<Bot size={15} />}
-          tone="info"
+          unit={`${workflowKpis.activeAlarmCount} 告警`}
+          detail={`${activeAgents} 个 Agent 协同活跃`}
+          aside={`${highPriorityTurbines} 台高优先`}
+          icon={<Cpu size={18} />}
+          tone="warning"
         />
       </section>
 
@@ -457,8 +378,8 @@ export function DemoDashboardPage() {
         <Card className="panel panel--power">
           <CardHeader
             eyebrow={`SCADA · ${powerRange}`}
-            title="全场有功功率"
-            description="汇总功率曲线与 WT-023 AI 事件标记"
+            title="全场有功功率与 AI 事件标记"
+            description="汇总输出功率曲线与 WT-023 异常演化节点"
             action={
               <div className="segmented" aria-label="功率趋势时间窗口">
                 {powerRanges.map((range) => (
@@ -496,48 +417,121 @@ export function DemoDashboardPage() {
           </div>
           <TimeSeriesChart
             data={powerChartData}
-            height={250}
+            height={224}
             primaryName="全场有功功率"
             unit="MW"
             threshold={365}
           />
         </Card>
 
-        <Card className="panel panel--priority">
-          <CardHeader
-            title="优先处置队列"
-            description="按风险与持续时间排序"
-            action={
-              <a className="text-link" href="/alarms">
-                告警中心 <ArrowRight size={12} />
-              </a>
-            }
-          />
-          <div className="compact-list">
-            {criticalAlarms.map((alarm) => (
-              <a className="compact-row alarm-row" href="/alarms" key={alarm.id}>
-                <span className={`severity-rail severity-rail--${alarm.severity}`} />
-                <span className="compact-row__main">
-                  <strong>{alarm.title}</strong>
+        <FleetHealth
+          score={workflowKpis.averageHealth}
+          availability={96.8}
+          count={displayTurbines.length}
+          status={statusSummary}
+          change="健康度近 7 日 −0.6%"
+        />
+      </section>
+
+      <section className="dashboard-operations-grid">
+        <div className="operations-context">
+          <Card className="panel panel--distribution">
+            <CardHeader eyebrow="Fleet overview" title="机组健康与告警分布" />
+            <div className="distribution-charts">
+              <div>
+                <MetricBars
+                  label="各组平均健康分 · 按机组编号每 8 台一组"
+                  values={turbineGroups.map(
+                    (group) => group.reduce((sum, t) => sum + t.healthScore, 0) / group.length,
+                  )}
+                />
+                <small>分组健康度 · 每组 8 台</small>
+              </div>
+              <div>
+                <MetricBars
+                  label="活跃告警数 · 严重、重要、警告、次要、信息"
+                  values={alarmLevels.map(
+                    (level) => activeAlarms.filter((alarm) => alarm.severity === level).length,
+                  )}
+                />
+                <small>严重 / 重要 / 警告 / 次要 / 信息</small>
+              </div>
+            </div>
+          </Card>
+          <Card className="panel panel--window">
+            <CardHeader
+              eyebrow="Offshore weather window"
+              title="下一可用作业窗口"
+              action={<DashboardShortcut href="/work-orders">查看排程</DashboardShortcut>}
+            />
+            {weatherWindows.slice(0, 2).map((window) => (
+              <div className="weather-window" key={window.id}>
+                <span className="weather-window__date">
+                  <strong>
+                    {new Date(window.startsAt).toLocaleDateString("zh-CN", {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </strong>
                   <small>
-                    <span className="mono">{alarm.turbineId}</span> · {alarm.code}
-                  </small>
-                  <small>
-                    负责人：{alarm.assignee ?? (alarm.missionId ? "关联 Mission 团队" : "值班调度")}
+                    {new Date(window.startsAt).toLocaleTimeString("zh-CN", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: false,
+                    })}
+                    –
+                    {new Date(window.endsAt).toLocaleTimeString("zh-CN", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: false,
+                    })}
                   </small>
                 </span>
-                <span className="compact-row__meta">
-                  <StatusBadge value={alarm.severity} compact />
-                  <small>{Math.max(1, Math.round(alarm.durationMinutes / 60))}h</small>
+                <span className="weather-window__conditions">
+                  <strong>{window.windSpeedMps} m/s</strong>
+                  <small>浪高 {window.waveHeightM} m</small>
                 </span>
-              </a>
+                <StatusBadge
+                  value={window.suitability}
+                  label={
+                    window.suitability === "suitable"
+                      ? "适合作业"
+                      : window.suitability === "conditional"
+                        ? "条件作业"
+                        : "不可作业"
+                  }
+                  tone={
+                    window.suitability === "suitable"
+                      ? "success"
+                      : window.suitability === "conditional"
+                        ? "warning"
+                        : "critical"
+                  }
+                  compact
+                />
+              </div>
             ))}
-          </div>
-          <div className="priority-fleet-context">
-            <span>{statusSummary.map((item) => `${item.label} ${item.value}`).join(" · ")}</span>
-            <span>可利用率 96.8%</span>
-          </div>
-        </Card>
+            <div className="resource-check">
+              <Clock3 size={14} />
+              <span>
+                <strong>方案 B 已匹配 8 月 14 日窗口</strong>
+                <small>船舶、工程师与备件均已确认</small>
+              </span>
+            </div>
+          </Card>
+        </div>
+        <PriorityQueue
+          alarmCount={workflowKpis.activeAlarmCount}
+          missionCount={workflowKpis.activeMissionCount}
+          featured={featuredMission}
+          items={activeAlarms.slice(0, 5).map((alarm) => ({
+            ...alarm,
+            status: alarm.aiStatus,
+            statusLabel: alarm.aiStatus === "action-created" ? "已生成行动" : undefined,
+            assignee: alarm.assignee ?? (alarm.missionId ? "关联 Mission 团队" : "值班调度"),
+            durationMinutes: Math.max(1, Math.round(alarm.durationMinutes)),
+          }))}
+        />
       </section>
 
       <section className="dashboard-lower-grid">
@@ -545,11 +539,7 @@ export function DemoDashboardPage() {
           <CardHeader
             title="活跃 Missions"
             description="诊断、审核与执行进度"
-            action={
-              <Link className="text-link" href="/missions">
-                Mission 中心 <ArrowRight size={12} />
-              </Link>
-            }
+            action={<DashboardShortcut href="/missions">Mission 中心</DashboardShortcut>}
           />
           <div className="mission-list">
             {activeMissions.slice(0, 4).map((mission) => (
@@ -620,64 +610,6 @@ export function DemoDashboardPage() {
           <a className="panel-footer-link" href={`/missions/${featuredMission.id}`}>
             查看完整协作过程 <ArrowRight size={13} />
           </a>
-        </Card>
-
-        <Card className="panel panel--window">
-          <CardHeader title="下一可用作业窗口" description="气象与船舶作业条件" />
-          {weatherWindows.slice(0, 2).map((window) => (
-            <div className="weather-window" key={window.id}>
-              <span className="weather-window__date">
-                <strong>
-                  {new Date(window.startsAt).toLocaleDateString("zh-CN", {
-                    month: "short",
-                    day: "numeric",
-                  })}
-                </strong>
-                <small>
-                  {new Date(window.startsAt).toLocaleTimeString("zh-CN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hour12: false,
-                  })}
-                  –
-                  {new Date(window.endsAt).toLocaleTimeString("zh-CN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hour12: false,
-                  })}
-                </small>
-              </span>
-              <span className="weather-window__conditions">
-                <strong>{window.windSpeedMps} m/s</strong>
-                <small>浪高 {window.waveHeightM} m</small>
-              </span>
-              <StatusBadge
-                value={window.suitability}
-                label={
-                  window.suitability === "suitable"
-                    ? "适合作业"
-                    : window.suitability === "conditional"
-                      ? "条件作业"
-                      : "不可作业"
-                }
-                tone={
-                  window.suitability === "suitable"
-                    ? "success"
-                    : window.suitability === "conditional"
-                      ? "warning"
-                      : "critical"
-                }
-                compact
-              />
-            </div>
-          ))}
-          <div className="resource-check">
-            <Clock3 size={14} />
-            <span>
-              <strong>方案 B 已匹配 8 月 14 日窗口</strong>
-              <small>船舶、工程师与备件均已确认</small>
-            </span>
-          </div>
         </Card>
       </section>
     </AppShell>

@@ -5,6 +5,8 @@ import { cn } from "@/lib/utils";
 
 export function MetricCard({
   label,
+  href,
+  aside,
   value,
   unit,
   detail,
@@ -15,8 +17,10 @@ export function MetricCard({
   tone = "neutral",
 }: {
   label: string;
+  href?: string;
+  aside?: ReactNode;
   value: string;
-  unit?: string;
+  unit?: ReactNode;
   detail?: string;
   change?: number;
   changeLabel?: string;
@@ -28,7 +32,13 @@ export function MetricCard({
   return (
     <Card className={cn("metric-card", `metric-card--${tone}`)}>
       <div className="metric-card__top">
-        <span>{label}</span>
+        {href ? (
+          <a className="metric-card__link" href={href}>
+            {label}
+          </a>
+        ) : (
+          <span>{label}</span>
+        )}
         {icon ? <span className="metric-card__icon">{icon}</span> : null}
       </div>
       <div className="metric-card__value">
@@ -39,10 +49,12 @@ export function MetricCard({
         {typeof change === "number" ? (
           <span className={cn("metric-card__change", positive ? "positive" : "negative")}>
             {positive ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
-            {Math.abs(change)}%
+            {positive ? "+" : "−"}
+            {Math.abs(change)}% {changeLabel}
           </span>
         ) : null}
-        <span>{changeLabel ?? detail}</span>
+        {detail && <span>{detail}</span>}
+        {aside && <span className="metric-card__aside">{aside}</span>}
       </div>
     </Card>
   );

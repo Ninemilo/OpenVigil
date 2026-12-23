@@ -36,6 +36,6 @@ test("the global stylesheet preserves import order and the reviewed rule stream"
   // Includes the default glass shell, responsive controls and forced-colors fallback.
   assert.equal(
     createHash("sha256").update(ruleStream).digest("hex"),
-    "1c4fd0dc099e0e9e9c2c97971535e6fa75c171158c9c776f6d51429033427d88",
+    "83570f3442b84c29901dedcfad7dcef82e488eeeb2bb62dede0dbad4c30af458",
   );
 });

@@ -279,6 +279,7 @@ const dashboardPartialSnapshot = (snapshotAt: string) => {
       fleet: {
         ...snapshot.data.fleet,
         energy_24h_gwh: null,
+        average_health_score: null,
         average_availability_percent: null,
       },
     },
@@ -541,6 +542,10 @@ test("dashboard names partial modules, preserves healthy modules, and recovers i
   await expect(partial).toContainText("24 小时电量");
   await expect(partial).toContainText("ENERGY_WINDOW_INCOMPLETE");
   await expect(page.getByText("状态矩阵风场", { exact: false }).first()).toBeVisible();
+  await expect(page.locator(".health-gauge__reading strong")).toHaveText("—");
+  await expect(page.locator(".panel--health")).toContainText("健康模块未返回可计算值");
+  await expect(page.locator(".health-gauge__context")).toContainText("全场可利用率 —");
+  await expect(page.locator('.health-gauge line[stroke="var(--border)"]')).toHaveCount(24);
   const healthyPowerMetric = page.locator(".metric-card").filter({ hasText: "当前功率" });
   await expect(healthyPowerMetric).toContainText("8.4");
   await expect(page.locator(".system-health")).toHaveAttribute("data-health", "degraded");
@@ -552,6 +557,7 @@ test("dashboard names partial modules, preserves healthy modules, and recovers i
 
   await partial.getByRole("button", { name: "重试失败模块" }).click();
   await expect(partial).toHaveCount(0);
+  await expect(page.locator(".health-gauge__reading strong")).toHaveText("82.5%");
   await expect(page.locator(".system-health")).toHaveAttribute("data-health", "ready");
   await expect(healthyPowerMetric).toContainText("8.4");
   await context.close();

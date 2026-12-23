@@ -1,19 +1,8 @@
 "use client";
 
-import {
-  Activity,
-  TriangleAlert as AlarmTriangle,
-  ArrowRight,
-  Bot,
-  CalendarDays,
-  CircleGauge,
-  Download,
-  TowerControl,
-  Zap,
-} from "lucide-react";
+import { Activity, Cpu, Bot, CalendarDays, HeartPulse, Download, Zap } from "lucide-react";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import Link from "next/link";
 
 import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
 import { MetricCard } from "@/components/data-display/metric-card";
@@ -30,6 +19,14 @@ import {
 import { apiGet } from "@/lib/api-client";
 import { deriveQueryViewState, mergeRuntimeHealth, queryRuntimeHealth } from "@/lib/query-state";
 
+import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
+import {
+  DashboardShortcut,
+  FleetHealth,
+  MetricBars,
+  PowerSparkline,
+  PriorityQueue,
+} from "./dashboard-panels";
 import { DashboardIncidentStrip, formatDurationMinutes, formatTime } from "./dashboard-shared";
 
 type ProductionDashboardEnvelope = {
@@ -110,6 +107,7 @@ const productionMissionLabel = (status: string): string =>
   })[status] ?? status;
 
 export function ProductionDashboardPage() {
+  const { can } = useOpenVigilIdentity();
   const dashboardQuery = useQuery({
     queryKey: ["production-dashboard"],
     queryFn: ({ signal }) => apiGet<ProductionDashboardEnvelope>("/api/backend/dashboard", signal),
@@ -252,6 +250,15 @@ export function ProductionDashboardPage() {
   }
 
   const fleet = snapshot.fleet;
+  // Only sum received 15-minute samples. Empty windows stay empty in the mini chart.
+  const snapshotTime = Date.parse(snapshot.snapshot_at);
+  const energyByWindow: (number | null)[] = Array(8).fill(null);
+  for (const point of snapshot.power_trend) {
+    const age = snapshotTime - Date.parse(point.timestamp);
+    const index = Math.max(0, 7 - Math.floor(age / (3 * 60 * 60 * 1000)));
+    if (index < energyByWindow.length)
+      energyByWindow[index] = (energyByWindow[index] ?? 0) + point.power_mw / 4;
+  }
   const statusCounts = fleet.status_counts;
   const assetCount = fleet.asset_count;
   const runningCount = statusCounts.running ?? 0;
@@ -267,10 +274,7 @@ export function ProductionDashboardPage() {
   const incidentAgeMinutes = highestPriorityAlarm
     ? Math.max(
         1,
-        Math.floor(
-          (Date.parse(snapshot.snapshot_at) - Date.parse(highestPriorityAlarm.triggered_at)) /
-            60_000,
-        ),
+        Math.floor((snapshotTime - Date.parse(highestPriorityAlarm.triggered_at)) / 60_000),
       )
     : 0;
 
@@ -285,19 +289,19 @@ export function ProductionDashboardPage() {
             <span className="page-meta-text">
               快照 {new Date(snapshot.snapshot_at).toLocaleString("zh-CN")}
             </span>
-            <Link className="page-meta-text" href="/wind-farms">
+            <a className="page-meta-text" href="/wind-farms">
               查看风场
-            </Link>
+            </a>
           </>
         }
         actions={
           <>
-            <Link className="button button--secondary button--md" href="/work-orders">
+            <a className="button button--secondary button--md" href="/work-orders">
               <CalendarDays size={15} /> 运行日历
-            </Link>
-            <Link className="button button--primary button--md" href="/reports">
+            </a>
+            <a className="button button--primary button--md" href="/reports">
               <Download size={15} /> 生成持久化报告
-            </Link>
+            </a>
           </>
         }
       />
@@ -343,52 +347,77 @@ export function ProductionDashboardPage() {
       <section className="metrics-grid" aria-label="生产运行指标">
         <MetricCard
           label="当前功率"
+          href={can("view.telemetry") ? "/scada" : undefined}
           value={fleet.current_power_mw.toFixed(1)}
           unit="MW"
+          visual={<PowerSparkline values={powerChartData.map((p) => p.value)} />}
           detail={`遥测覆盖 ${fleet.telemetry_asset_count}/${assetCount} 台`}
-          icon={<Zap size={15} />}
+          aside={snapshot.farm && `装机 ${snapshot.farm.capacity_mw} MW`}
+          icon={<Zap size={18} />}
           tone="info"
         />
         <MetricCard
           label="近 24 小时电量"
+          href={can("view.assets") ? "/wind-farms" : undefined}
           value={fleet.energy_24h_gwh == null ? "—" : fleet.energy_24h_gwh.toFixed(3)}
           unit={fleet.energy_24h_gwh == null ? undefined : "GWh"}
+          visual={
+            fleet.energy_24h_gwh != null && (
+              <MetricBars
+                label="近 24 小时发电量 · 每 3 小时汇总有效测点"
+                values={energyByWindow}
+                striped
+              />
+            )
+          }
           detail={
             fleet.energy_24h_gwh == null
               ? "有效功率时间桶不足，未用零值替代"
               : `时间桶覆盖 ${fleet.energy_coverage_percent}%`
           }
-          icon={<Activity size={15} />}
+          icon={<Activity size={18} />}
         />
         <MetricCard
-          label="运行机组"
-          value={`${fleet.operating_count} / ${assetCount}`}
+          label="并网运行机组"
+          href={can("view.assets") ? "/wind-farms" : undefined}
+          value={String(fleet.operating_count)}
+          unit={`/ ${assetCount}`}
+          visual={
+            <MetricBars
+              label="运行、预警、故障、维护、离线台数"
+              values={[
+                runningCount,
+                statusCounts.warning ?? 0,
+                criticalCount,
+                statusCounts.maintenance ?? 0,
+                offlineCount,
+              ]}
+            />
+          }
           detail={`${runningCount} 台正常运行`}
-          icon={<TowerControl size={15} />}
+          aside={`${offlineCount} 离线`}
+          icon={<HeartPulse size={18} />}
           tone="success"
         />
         <MetricCard
-          label="平均健康度"
-          value={fleet.average_health_score == null ? "—" : fleet.average_health_score.toFixed(1)}
-          unit={fleet.average_health_score == null ? undefined : "%"}
-          detail={
-            fleet.average_health_score == null ? "健康模块未返回可计算值" : "来自资产健康台账"
-          }
-          icon={<CircleGauge size={15} />}
-        />
-        <MetricCard
-          label="活跃告警"
-          value={String(fleet.open_alarm_count)}
-          detail={`${fleet.high_priority_alarm_count} 条高优先级`}
-          icon={<AlarmTriangle size={15} />}
-          tone={fleet.high_priority_alarm_count ? "critical" : "success"}
-        />
-        <MetricCard
-          label="活跃 Missions"
+          label="活跃 Missions / 告警"
+          href={can("view.agents") ? "/agents" : undefined}
           value={String(fleet.active_mission_count)}
+          unit={`${fleet.open_alarm_count} 告警`}
+          visual={
+            <MetricBars
+              label="近 24 小时 Agent 执行、成功、失败次数"
+              values={[
+                snapshot.agents.execution_count_24h,
+                snapshot.agents.succeeded_24h,
+                snapshot.agents.failed_24h,
+              ]}
+            />
+          }
           detail={`${snapshot.agents.active_definition_count} 个受治理 Agent 启用`}
-          icon={<Bot size={15} />}
-          tone="info"
+          aside={`${fleet.high_priority_alarm_count} 条高优先级`}
+          icon={<Cpu size={18} />}
+          tone="warning"
         />
       </section>
 
@@ -411,59 +440,68 @@ export function ProductionDashboardPage() {
           )}
         </Card>
 
-        <Card className="panel panel--priority">
-          <CardHeader
-            title="优先处置队列"
-            description="按严重性和触发时间排序"
-            action={
-              <Link className="text-link" href="/alarms">
-                告警中心 <ArrowRight size={12} />
-              </Link>
-            }
-          />
-          <div className="compact-list">
-            {snapshot.alarms.map((alarm) => (
-              <Link className="compact-row alarm-row" href="/alarms" key={alarm.id}>
-                <span className={`severity-rail severity-rail--${alarm.severity}`} />
-                <span className="compact-row__main">
-                  <strong>{alarm.title}</strong>
-                  <small>
-                    <span className="mono">{alarm.turbine_id}</span> · {alarm.code}
-                  </small>
-                  <small>
-                    负责人：
-                    {snapshot.missions.some((mission) => mission.turbine_id === alarm.turbine_id)
-                      ? "关联 Mission 团队"
-                      : "值班调度"}
-                  </small>
-                </span>
-                <span className="compact-row__meta">
-                  <StatusBadge value={alarm.severity} compact />
-                  <small>
-                    {formatDurationMinutes(
-                      Math.max(
-                        1,
-                        Math.floor(
-                          (Date.parse(snapshot.snapshot_at) - Date.parse(alarm.triggered_at)) /
-                            60_000,
-                        ),
-                      ),
-                    )}
-                  </small>
-                </span>
-              </Link>
-            ))}
-            {!snapshot.alarms.length ? (
-              <div className="view-empty-state">没有未关闭告警。</div>
-            ) : null}
-          </div>
-          <div className="priority-fleet-context">
-            <span>
-              运行 {runningCount} · 离线 {offlineCount} · 故障 {criticalCount}
-            </span>
-            <span>可利用率 {availability == null ? "—" : `${availability.toFixed(1)}%`}</span>
-          </div>
-        </Card>
+        <FleetHealth
+          score={fleet.average_health_score}
+          availability={availability}
+          count={assetCount}
+          status={{
+            running: runningCount,
+            warning: statusCounts.warning ?? 0,
+            critical: criticalCount,
+            maintenance: statusCounts.maintenance ?? 0,
+            offline: offlineCount,
+          }}
+        />
+      </section>
+
+      <section className="dashboard-operations-grid">
+        <div className="operations-context">
+          <Card className="panel panel--distribution">
+            <CardHeader eyebrow="Agent activity" title="近 24 小时 Agent 执行" />
+            <div className="chart-stat-row">
+              <span>
+                <small>执行</small>
+                <strong>{snapshot.agents.execution_count_24h}</strong>
+              </span>
+              <span>
+                <small>成功</small>
+                <strong>{snapshot.agents.succeeded_24h}</strong>
+              </span>
+              <span>
+                <small>失败</small>
+                <strong>{snapshot.agents.failed_24h}</strong>
+              </span>
+            </div>
+          </Card>
+          <Card className="panel panel--window">
+            <CardHeader title="下一可用作业窗口" description="生产运营快照的天气与资源边界" />
+            <div className="view-empty-state">
+              当前运营快照未提供作业窗口；请进入运行日历核对权威天气与资源结果。
+            </div>
+          </Card>
+        </div>
+        <PriorityQueue
+          alarmCount={fleet.open_alarm_count}
+          missionCount={fleet.active_mission_count}
+          items={snapshot.alarms.map((alarm) => {
+            const mission = snapshot.missions.find((item) => item.turbine_id === alarm.turbine_id);
+            return {
+              id: alarm.id,
+              title: alarm.title,
+              code: alarm.code,
+              severity: alarm.severity,
+              turbineId: alarm.turbine_id,
+              durationMinutes: Math.max(
+                1,
+                Math.floor((snapshotTime - Date.parse(alarm.triggered_at)) / 60_000),
+              ),
+              assignee: mission ? "关联 Mission 团队" : "值班调度",
+              status: mission?.status ?? "unavailable",
+              statusLabel: mission ? productionMissionLabel(mission.status) : "暂无关联",
+              missionId: mission?.id,
+            };
+          })}
+        />
       </section>
 
       <section className="dashboard-lower-grid">
@@ -471,15 +509,11 @@ export function ProductionDashboardPage() {
           <CardHeader
             title="活跃 Missions"
             description="来自持久化 Mission 台账"
-            action={
-              <Link className="text-link" href="/missions">
-                Mission 中心 <ArrowRight size={12} />
-              </Link>
-            }
+            action={<DashboardShortcut href="/missions">Mission 中心</DashboardShortcut>}
           />
           <div className="mission-list">
             {snapshot.missions.map((mission) => (
-              <Link className="mission-list-row" href={`/missions/${mission.id}`} key={mission.id}>
+              <a className="mission-list-row" href={`/missions/${mission.id}`} key={mission.id}>
                 <span className="mission-priority" data-risk="high">
                   M
                 </span>
@@ -494,7 +528,7 @@ export function ProductionDashboardPage() {
                   label={productionMissionLabel(mission.status)}
                   compact
                 />
-              </Link>
+              </a>
             ))}
             {!snapshot.missions.length ? (
               <div className="view-empty-state">没有活跃 Mission。</div>
@@ -522,13 +556,6 @@ export function ProductionDashboardPage() {
             {!snapshot.activity.length ? (
               <div className="view-empty-state">尚无领域事件。</div>
             ) : null}
-          </div>
-        </Card>
-
-        <Card className="panel panel--window">
-          <CardHeader title="下一可用作业窗口" description="生产运营快照的天气与资源边界" />
-          <div className="view-empty-state">
-            当前运营快照未提供作业窗口；请进入运行日历核对权威天气与资源结果。
           </div>
         </Card>
       </section>

@@ -149,7 +149,9 @@ test("workspace surfaces and buttons keep their glass material across system tra
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
-      const surfaces = page.locator(".sidebar, .topbar, .metric-card");
+      const surfaces = page.locator(
+        ".sidebar, .topbar, .metric-card, .panel--health, .panel--priority",
+      );
       const readSurfaces = () =>
         surfaces.evaluateAll((nodes) =>
           nodes.map((node) => {
