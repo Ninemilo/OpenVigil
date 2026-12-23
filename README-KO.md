@@ -20,6 +20,7 @@
   <a href="#아키텍처">아키텍처</a> ·
   <a href="#모델-설정">모델 설정</a> ·
   <a href="#개발">개발</a> ·
+  <a href="#기여">기여</a> ·
   <a href="#라이선스">라이선스</a>
 </p>
 
@@ -29,9 +30,11 @@
   <img src="public/openvigil-command-center.png" alt="OpenVigil 운영 관제 센터" width="960">
 </p>
 
-> _풍력 운영 정보는 설비, SCADA, 경보, 모델, 사람의 승인, 작업 지시서와 현장 증거에 흩어져 있는 경우가 많습니다. 핵심 과제는 모든 판단에 출처를 부여하고, 모든 결정에 책임자를 지정하며, 모든 작업의 결과를 검증할 수 있게 하는 것입니다._
->
-> _OpenVigil은 “모니터링 → 경보 → Mission → 진단 → 사람의 의사결정 → 작업 지시서 → 현장 증거 → 건전성 재평가 → 지식 갱신”을 권한으로 통제되는 추적·복구 가능한 워크플로로 연결합니다. AI는 증거를 정리하고 대안을 제안하며, 위험도가 높은 작업은 사람이 승인합니다._
+## WT-023 데모
+
+주축 베어링의 [진동 경보](public/guide/wt-023/01-alarm-details.png)부터 [진단 근거](public/guide/wt-023/02-mission-evidence.png), [엔지니어 승인](public/guide/wt-023/03-approval.png), [작업 지시서](public/guide/wt-023/04-detail.png)까지 확인할 수 있습니다. 데모에는 실제 풍력 발전 단지의 데이터나 API 키가 필요하지 않습니다.
+
+[합성 테스트 사례 6개](backend/evaluations/wind-diagnosis-v1.json)로 측정값이 누락되었을 때 AI가 진단을 보류하는지 등을 검증합니다.
 
 ## 프로젝트 상태
 
@@ -42,9 +45,12 @@
 
 현재 버전, 미완료 항목, 차단 조건과 검증 진입점은 [현재 상태](CURRENT_STATUS.md)를 참고하세요.
 
-**과거 검증 스냅샷(2026-10-07/08).** 다음 문단은 당시 저장소 확인 결과와 검증 범위를 기록합니다.
+<details>
+<summary>이전 검증 기록 · 2026-10</summary>
 
 이 문서는 **2026-10-08** 현재 저장소와 대조했습니다. 기존 풍력 터빈 정비 흐름에 더해 **육상 하이브리드 타워**를 우선합니다. 구조 모니터링, 통제된 재측정 흐름과 독립 PDF/OCR 지식 수집이 구현되어 있습니다. 2026-10-07의 최신 파서 검증은 `COMPLETE_LOCAL_SOFTWARE_VERIFIED`이며 로컬 소프트웨어와 격리 Linux 실행을 대상으로 합니다. 현장 정확도, 실제 교정·절차, 섀도 운영, 공식 릴리스 자격은 `UNVERIFIED`입니다. [실행 진행 상황](EXECUTION_PROGRESS.md)은 현재 결론과 과거 기록을 구분합니다.
+
+</details>
 
 ## 설치
 
@@ -373,7 +379,7 @@ python -m windops_backend.operations.reasoning_eval --cases evaluations/wind-dia
 
 ## 개발
 
-`docs/`는 로컬 전용 문서 디렉터리로 Git 커밋과 GitHub 배포에서 제외됩니다. 루트 문서에서 “로컬 전용 문서”로 표시한 자료는 로컬 사본을 가진 유지관리자용이며, 깨끗한 클론에는 포함되지 않습니다. CI에 필요한 산출물 정책은 `scripts/repository-artifact-policy.json`에 있고 `docs/` 아래 파일 추적을 금지합니다. 저장소 서식 검사는 로컬 문서 디렉터리에 의존하지 않습니다.
+[저장소 정책](scripts/repository-artifact-policy.json)에 `docs/`에서 배포하는 파일이 명시되어 있습니다. 그 밖의 문서는 로컬에만 보관합니다.
 
 ### Web
 
@@ -456,7 +462,7 @@ uv run python -m pytest tests -q -k "care and not external_release"
 
 SQLite 테스트는 결정론적 임베딩, 메모리 내 산출물 검증기와 메모리 내 그래프 대체 구현을 사용합니다. PostgreSQL, TimescaleDB, MinIO, Neo4j 또는 실제 모델 공급자의 인수를 대체하지 않습니다.
 
-테스트 수는 명령과 CI의 자동 탐색 결과를 기준으로 합니다. 외부 자원이 없는 일반 로컬 실행에서는 `external_release` 테스트를 건너뛸 수 있지만, 이러한 건너뛰기는 릴리스 통과로 인정하지 않습니다. 지정된 외부 인수 환경은 `WINDOPS_FAIL_ON_SKIPPED=1`을 설정하여 하나라도 건너뛰면 실패로 처리하고, 릴리스 인수 체크리스트에 따라 실제 증거를 보관해야 합니다(로컬 전용 문서: `docs/runbooks/release-acceptance.md`).
+테스트 수는 명령과 CI의 자동 탐색 결과를 기준으로 합니다. 외부 자원이 없는 일반 로컬 실행에서는 `external_release` 테스트를 건너뛸 수 있지만, 이러한 건너뛰기는 릴리스 통과로 인정하지 않습니다. 지정된 외부 인수 환경은 `WINDOPS_FAIL_ON_SKIPPED=1`을 설정하여 하나라도 건너뛰면 실패로 처리하고, [릴리스 인수 체크리스트](docs/runbooks/release-acceptance.md)에 따라 실제 증거를 보관해야 합니다.
 
 ## 프로덕션 인수의 범위와 한계
 

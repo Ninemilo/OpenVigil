@@ -4,7 +4,7 @@
 
 <h1 align="center">OpenVigil</h1>
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="README-DE.md">Deutsch</a> · <a href="README-ES.md">Español</a> · <a href="README-FR.md">Français</a> · <a href="README-JA.md">日本語</a> · <a href="README-KO.md">한국어</a> · <a href="README-IT.md">Italiano</a></p>
-<p align="center"><b>风电智能运维多智能体平台</b><br>把监测、诊断、人工决策与现场执行连接成可审计的业务闭环。</p>
+<p align="center"><b>面向风机运维与预测性维护的开源多智能体平台</b><br>从一条 SCADA 异常读数出发，追踪诊断依据、工程师审批和现场工单。</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache License 2.0">
@@ -15,36 +15,47 @@
 
 <p align="center">
   <a href="#安装">安装</a> ·
-  <a href="#快速开始">快速开始</a> ·
+  <a href="#快速开始">运行演示</a> ·
   <a href="#功能">功能</a> ·
   <a href="#系统架构">系统架构</a> ·
-  <a href="#模型配置">模型配置</a> ·
+  <a href="#真实模型回归评测">AI 评测</a> ·
   <a href="#开发">开发</a> ·
-  <a href="#许可证">许可证</a>
+  <a href="#贡献">参与贡献</a>
 </p>
 
 ---
 
 <p align="center">
-  <img src="public/openvigil-command-center.png" alt="OpenVigil Operations Command Center" width="960">
+  <img src="public/openvigil-command-center.png" alt="只读演示中的运营指挥中心，展示 64 台模拟风机的功率、SCADA 事件和健康状态" width="960">
 </p>
 
-> _风电运维信息通常分散在资产、SCADA、告警、模型、人员审批、工单和现场证据中。真正困难的不是再做一个聊天框，而是让每一步判断都有来源、每一次决策都有人负责、每一项执行都能被复核。_
->
-> _OpenVigil 将“监测 → 告警 → Mission → 诊断 → 人工决策 → 工单 → 现场证据 → 健康复核 → 知识回写”连接成一条可追踪、可恢复、受权限约束的闭环。AI 负责组织证据和提出方案，高风险授权仍由人完成。_
+## 为什么用 OpenVigil？
+
+风机主轴承振动升高时，工程师需要弄清楚哪些信号发生了变化、哪些读数支持诊断。OpenVigil 用一条 **Mission（运维任务）** 关联告警和证据。多个 AI 智能体比较检修方案，工程师决定是否批准作业，现场班组记录检查结果。
+
+**从 WT-023 演示开始。** 无需接入真实风场、提供私有数据或配置模型 API 密钥。点击下表中的链接即可查看演示截图。
+
+| 步骤                                                        | 核查内容                                                                                                 |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [查看告警](public/guide/wt-023/01-alarm-details.png)        | 将振动读数 4.81 mm/s 与阈值 4.5 mm/s 对照，再查看 [SCADA 趋势](public/guide/wt-023/01-scada-trend.png)。 |
+| [复核诊断依据](public/guide/wt-023/02-mission-evidence.png) | 对照振动和温度信号，再[比较三种检修方案](public/guide/wt-023/03-compare-plans.png)。                     |
+| [核对人工审批](public/guide/wt-023/03-approval.png)         | 查看工程师审批环节，核对[工单草稿](public/guide/wt-023/04-detail.png)中的五项现场任务。                  |
+
+**验证 AI 何时应暂缓诊断。** [六个合成诊断案例](backend/evaluations/wind-diagnosis-v1.json)涵盖观测缺失、机组身份冲突和不可信文档中的指令干扰。[评分测试](backend/tests/test_reasoning_evaluation.py)检查引用是否准确、模型是否在证据不足时拒绝下结论。现场诊断精度仍需单独验证。
 
 ## 项目状态
 
 > [!IMPORTANT]
-> OpenVigil 当前是**生产候选实现**，不是已经上线的生产系统。默认 `demo` 模式用于确定性产品演示；`production` 模式连接独立部署的 Python 权威后端，并在身份、配置、依赖或 API 不满足要求时失败关闭。真实风场接入、现场系统、模型供应商和发布环境仍需联合验收。
+> **当前为生产候选版本。** 默认 `demo` 使用模拟数据。`production` 模式由独立部署的 Python 后端管理业务记录，身份、配置、依赖或 API 检查失败时会拒绝请求。真实风场接入、模型验证和正式发布仍需完成[生产验收](#生产验收边界)。
 
-产品统一定位为“风电智能运维平台”。登录页图片与 Demo 风场只代表展示场景，不限定业务范围，也不构成现场接入或生产验收证据。
+[当前状态](CURRENT_STATUS.md) · [提交记录](https://github.com/Ninemilo/OpenVigil/commits/main/) · [持续集成记录](https://github.com/Ninemilo/OpenVigil/actions/workflows/ci.yml) · [发布验收清单](docs/runbooks/release-acceptance.md)
 
-当前版本、未完成项、阻塞条件与验证入口见 [当前状态](CURRENT_STATUS.md)。
-
-**历史验收快照（2026-10-07/08）。** 以下段落记录当时的仓库核对与验收边界。
+<details>
+<summary>历史验收记录 · 2026 年 10 月</summary>
 
 本文于 **2026-10-08** 按当前仓库核对。现阶段在既有风机运维闭环上优先面向**陆上混塔**，已实现结构监测、受控复测闭环与独立 PDF/OCR 知识入库。2026-10-07 文档解析最新验收状态为 `COMPLETE_LOCAL_SOFTWARE_VERIFIED`，覆盖本地软件和隔离 Linux 执行；现场精度、真实校准与规程、影子运行和正式发布资格仍为 `UNVERIFIED`。[执行进度](EXECUTION_PROGRESS.md) 区分当前结论与历史快照。
+
+</details>
 
 ## 安装
 
@@ -75,7 +86,13 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开 `http://localhost:3000`。默认 Demo 提供 64 台确定性风机资产、WT-023 主轴承异常故事、D1 工作流状态、有限 SSE、模拟 WebSocket 和 16-tool Agent 运行时，适合产品演示、截图和回归验证。
+打开 [localhost:3000](http://localhost:3000)，在顶栏选择「使用指南 → 第一次练习 · WT-023」，或直接进入 [WT-023 图文演练](http://localhost:3000/guide/wt-023-walkthrough)。每一步都可以从指南进入相应页面，查看后返回指南继续。
+
+1. 在「告警中心」搜索 `MB-VIB-RMS-HI`，核对机组编号和振动读数。
+2. 从指南打开 `MISSION-2026-0823`，查看「证据」和「工程师审批」。
+3. 在「工单中心」搜索 `WO-20260823-017`，核对 WT-023 的五项作业任务。
+
+只读演示提供 64 台模拟风机、D1 工作流状态、有限 SSE 流、模拟 WebSocket 和 16 个智能体工具。[浏览器测试](tests/e2e/user-guide.spec.ts)覆盖了上述演练流程。
 
 ### 生产构建
 
@@ -357,7 +374,13 @@ WINDOPS_EMBEDDING_DIMENSIONS=1536
 
 ### 真实模型回归评测
 
-在 `backend/` 目录及已激活的 `.venv` 中运行。命令读取根 `.env` 中既有的 LiteLLM 配置，实际调用供应商并产生费用；不接受 deterministic 替代。
+安装测试依赖后，在 `backend/` 目录运行以下命令，即可核对证据引用、证据不足时的拒答和成本计算规则。此项测试不调用模型 API。
+
+```bash
+python -m pytest tests/test_reasoning_evaluation.py -q
+```
+
+**下一条命令会调用真实模型并产生费用。** 运行前请在 `backend/` 目录激活 `.venv`，核对仓库根目录 `.env` 中的 LiteLLM 配置。此项评测要求接入真实供应商，不接受确定性模拟结果。
 
 ```powershell
 python -m windops_backend.operations.reasoning_eval --cases evaluations/wind-diagnosis-v1.json --pricing evaluations/siliconflow-v3.2-pricing.json --report ../.artifacts/improvements/reasoning-current.json
@@ -373,7 +396,7 @@ python -m windops_backend.operations.reasoning_eval --cases evaluations/wind-dia
 
 ## 开发
 
-`docs/` 是仅保留在本地的文档目录，不纳入 Git 提交或 GitHub 分发。根目录中标注“本地文档”的路径供持有本地资料的维护者使用，干净克隆不包含这些资料。CI 所需的制品策略保存在 `scripts/repository-artifact-policy.json`，并禁止跟踪 `docs/` 下的文件；仓库格式检查不依赖本地文档目录。
+[仓库制品策略](scripts/repository-artifact-policy.json)列出了 `docs/` 中随仓库分发的文档。其余文件仅保留在本地，仓库格式检查不依赖这些本地文件。
 
 ### Web
 
@@ -456,7 +479,7 @@ uv run python -m pytest tests -q -k "care and not external_release"
 
 SQLite 测试使用确定性 embedding、内存制品 verifier 和内存图存储替身，不能替代 PostgreSQL、TimescaleDB、MinIO、Neo4j 或真实模型供应商验收。
 
-测试数量以命令和 CI 自动发现结果为准。普通本地运行缺少外部资源时，`external_release` 测试可能跳过；这些 skip 不被描述为发布通过。指定的外部验收环境必须设置 `WINDOPS_FAIL_ON_SKIPPED=1`，出现 skip 即失败，并按 发布验收清单（本地文档：`docs/runbooks/release-acceptance.md`） 保存实际证据。
+测试数量以命令和 CI 自动发现结果为准。普通本地运行缺少外部资源时，`external_release` 测试可能跳过；这些 skip 不被描述为发布通过。指定的外部验收环境必须设置 `WINDOPS_FAIL_ON_SKIPPED=1`，出现 skip 即失败，并按[发布验收清单](docs/runbooks/release-acceptance.md)保存实际证据。
 
 ## 生产验收边界
 
@@ -474,16 +497,11 @@ Cloudflare Sites 只承载 Web 与身份网关，不托管 Python 后端。Sites
 
 ## 贡献
 
-开发环境、验证要求和 PR 流程见 [贡献指南](./CONTRIBUTING.md)；漏洞报告与凭据保护要求见 [安全政策](./SECURITY.md)。
+OpenVigil 由 [Ninemilo](https://github.com/Ninemilo) 维护。[提交问题](https://github.com/Ninemilo/OpenVigil/issues/new)时，请附上提交版本、运行模式、复现步骤、预期结果和实际表现。疑似漏洞请按[安全政策](SECURITY.md)私下报告。
 
-欢迎提交 Issue 和 Pull Request：
+首次贡献可以从[使用指南](app/guide/guide-article.tsx)的键盘操作体验、[输入与评分标签分离的合成案例](backend/tests/fixtures/workflow-eval/README.md)或[弱网工单恢复测试](tests/e2e/work-order-weak-network.spec.ts)开始。
 
-- 修复业务闭环、权限、幂等或恢复路径中的真实问题；
-- 改进可访问性、响应式布局、数据可视化和运行状态表达；
-- 增加有真实数据来源、权限模型和验收标准的能力；
-- 补充能够复现问题并验证真实行为的测试。
-
-请勿通过删除失败测试、弱化断言、固定返回值、静默吞错或 fixture 回退制造通过结果。
+请遵循[贡献指南](CONTRIBUTING.md)，每个 PR 聚焦一个问题。修复缺陷时请补充回归测试，列出执行过的检查和跳过或失败的项目。示例请使用合成或脱敏数据，保留原有测试断言。
 
 ## 许可证
 

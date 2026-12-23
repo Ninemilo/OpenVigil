@@ -20,6 +20,7 @@
   <a href="#arquitectura">Arquitectura</a> ·
   <a href="#configuración-de-modelos">Configuración de modelos</a> ·
   <a href="#desarrollo">Desarrollo</a> ·
+  <a href="#contribuir">Contribuir</a> ·
   <a href="#licencia">Licencia</a>
 </p>
 
@@ -29,9 +30,11 @@
   <img src="public/openvigil-command-center.png" alt="Centro de operaciones de OpenVigil" width="960">
 </p>
 
-> _La información de operación eólica suele estar repartida entre activos, SCADA, alarmas, modelos, aprobaciones humanas, órdenes de trabajo y evidencias de campo. El reto es dar una fuente a cada juicio, un responsable a cada decisión y un resultado verificable a cada acción._
->
-> _OpenVigil conecta «supervisión → alarmas → Mission → diagnóstico → decisiones humanas → órdenes de trabajo → evidencias de campo → reevaluación del estado → actualización del conocimiento» en un flujo trazable, recuperable y regido por permisos. La IA organiza evidencias y propone alternativas; las personas autorizan las acciones de alto riesgo._
+## Demostración de WT-023
+
+Sigue la [alarma de vibración](public/guide/wt-023/01-alarm-details.png) del rodamiento principal, revisa las [pruebas del diagnóstico](public/guide/wt-023/02-mission-evidence.png) y consulta la [aprobación humana](public/guide/wt-023/03-approval.png) y la [orden de trabajo](public/guide/wt-023/04-detail.png). La demostración funciona sin datos privados ni clave de API.
+
+Los [seis casos sintéticos](backend/evaluations/wind-diagnosis-v1.json) permiten comprobar si la IA se abstiene de diagnosticar cuando faltan mediciones.
 
 ## Estado del proyecto
 
@@ -42,9 +45,12 @@ El producto se orienta a la operación y el mantenimiento inteligentes de parque
 
 Versión actual, tareas pendientes, bloqueos y puntos de verificación: [estado actual](CURRENT_STATUS.md).
 
-**Instantánea histórica de aceptación (2026-10-07/08).** El párrafo siguiente conserva la revisión del repositorio y los límites de aceptación de aquel momento.
+<details>
+<summary>Historial de aceptación · 2026-10</summary>
 
 Documentación contrastada con el repositorio el **2026-10-08**. El alcance actual prioriza las **torres híbridas terrestres** junto al flujo existente de mantenimiento de aerogeneradores. Ya están implementados la monitorización estructural, las nuevas mediciones gobernadas y la ingesta independiente PDF/OCR. La última aceptación del parser, del 2026-10-07, es `COMPLETE_LOCAL_SOFTWARE_VERIFIED` y cubre software local y ejecución Linux aislada. La precisión en campo, la calibración y los procedimientos reales, la operación en sombra y la cualificación formal de publicación siguen `UNVERIFIED`. El [progreso](EXECUTION_PROGRESS.md) distingue conclusiones actuales de registros históricos.
+
+</details>
 
 ## Instalación
 
@@ -373,7 +379,7 @@ Conserve un informe revisado que supere los controles absolutos y añada `--base
 
 ## Desarrollo
 
-`docs/` es un directorio de documentación exclusivamente local, excluido de commits Git y distribución GitHub. Los documentos de la raíz marcados como «documento solo local» remiten a materiales disponibles para mantenedores con copias locales; un clon limpio no los incluye. La política de artefactos requerida por CI está en `scripts/repository-artifact-policy.json` y prohíbe rastrear archivos bajo `docs/`. Las comprobaciones de formato no dependen de la documentación local.
+La [política del repositorio](scripts/repository-artifact-policy.json) indica qué archivos de `docs/` se distribuyen con el código. Los demás se conservan localmente.
 
 ### Web
 
@@ -456,7 +462,7 @@ uv run python -m pytest tests -q -k "care and not external_release"
 
 Las pruebas SQLite usan embeddings deterministas, un verificador de artefactos en memoria y un sustituto de grafo en memoria. No reemplazan la aceptación con PostgreSQL, TimescaleDB, MinIO, Neo4j ni proveedores de modelos reales.
 
-El número de pruebas procede del descubrimiento automático de comandos y CI. En ejecuciones locales habituales sin recursos externos, pueden omitirse pruebas `external_release`; esas omisiones no cuentan como aprobaciones de lanzamiento. Los entornos externos de aceptación designados deben fijar `WINDOPS_FAIL_ON_SKIPPED=1`, de modo que cualquier omisión sea un fallo, y conservar evidencias reales según la lista de aceptación de lanzamiento (documento solo local: `docs/runbooks/release-acceptance.md`).
+El número de pruebas procede del descubrimiento automático de comandos y CI. En ejecuciones locales habituales sin recursos externos, pueden omitirse pruebas `external_release`; esas omisiones no cuentan como aprobaciones de lanzamiento. Los entornos externos de aceptación designados deben fijar `WINDOPS_FAIL_ON_SKIPPED=1`, de modo que cualquier omisión sea un fallo, y conservar evidencias reales según la [lista de aceptación de lanzamiento](docs/runbooks/release-acceptance.md).
 
 ## Límites de aceptación en producción
 

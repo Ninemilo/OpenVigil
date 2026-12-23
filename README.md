@@ -4,7 +4,7 @@
 
 <h1 align="center">OpenVigil</h1>
 <p align="center"><b>English</b> · <a href="README-CN.md">简体中文</a> · <a href="README-DE.md">Deutsch</a> · <a href="README-ES.md">Español</a> · <a href="README-FR.md">Français</a> · <a href="README-JA.md">日本語</a> · <a href="README-KO.md">한국어</a> · <a href="README-IT.md">Italiano</a></p>
-<p align="center"><b>Multi-agent platform for intelligent wind operations and maintenance</b><br>Connect monitoring, diagnosis, human decisions, and field execution in an auditable workflow.</p>
+<p align="center"><b>Open-source multi-agent AI for wind turbine operations and predictive maintenance</b><br>Trace a SCADA alarm from the first abnormal reading to an engineer’s decision and a field work order.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache License 2.0">
@@ -14,37 +14,48 @@
 </p>
 
 <p align="center">
-  <a href="#installation">Installation</a> ·
-  <a href="#quick-start">Quick start</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#quick-start">Run the demo</a> ·
   <a href="#features">Features</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#model-configuration">Model configuration</a> ·
+  <a href="#real-model-regression-evaluation">Evaluate AI</a> ·
   <a href="#development">Development</a> ·
-  <a href="#license">License</a>
+  <a href="#contributing">Contribute</a>
 </p>
 
 ---
 
 <p align="center">
-  <img src="public/openvigil-command-center.png" alt="OpenVigil Operations Command Center" width="960">
+  <img src="public/openvigil-command-center.png" alt="Read-only demo showing power output, SCADA events and fleet health for 64 simulated wind turbines" width="960">
 </p>
 
-> _Wind operations data is often scattered across assets, SCADA, alarms, models, human approvals, work orders, and field evidence. The challenge is to give every judgment a source, every decision an accountable owner, and every action a verifiable outcome._
->
-> _OpenVigil connects “monitoring → alarms → Mission → diagnosis → human decisions → work orders → field evidence → health reassessment → knowledge updates” into a traceable, recoverable workflow governed by permissions. AI organizes evidence and proposes alternatives; people authorize high-risk actions._
+## Why OpenVigil?
+
+When vibration rises in a turbine’s main bearing, an engineer needs to know what changed and which readings support the diagnosis. OpenVigil groups the alarms and evidence in a **Mission**. AI agents compare maintenance plans. An engineer decides whether to authorize the work, and the field crew records what they find.
+
+**Explore the WT-023 demo** without a live wind farm, private data, or a model API key. The links below open screenshots from the Chinese-language walkthrough.
+
+| Step                                                               | What to check                                                                                                                               |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Inspect the alarm](public/guide/wt-023/01-alarm-details.png)      | Compare the vibration reading of 4.81 mm/s with the 4.5 mm/s threshold and [check the SCADA trend](public/guide/wt-023/01-scada-trend.png). |
+| [Review the evidence](public/guide/wt-023/02-mission-evidence.png) | Compare the vibration and temperature signals, then [weigh three maintenance plans](public/guide/wt-023/03-compare-plans.png).              |
+| [Check human approval](public/guide/wt-023/03-approval.png)        | See where an engineer reviews the proposal and inspect the five tasks on the [draft work order](public/guide/wt-023/04-detail.png).         |
+
+**Test when AI should abstain.** The [six synthetic diagnosis cases](backend/evaluations/wind-diagnosis-v1.json) include missing measurements, conflicting turbine identities, and an instruction embedded in an untrusted note. The [scoring tests](backend/tests/test_reasoning_evaluation.py) check evidence citations and penalize unsupported diagnoses. These cases measure software behavior. Field accuracy requires separate validation.
 
 ## Project status
 
 > [!IMPORTANT]
-> OpenVigil is currently a **production candidate implementation**, not a system already deployed in production. The default `demo` mode provides deterministic product demonstrations. `production` mode connects to an independently deployed Python backend that holds authoritative state and fails closed when identity, configuration, dependencies, or APIs do not meet requirements. Real wind farms, field systems, model providers, and release environments still require joint acceptance testing.
+> **Production candidate.** The default `demo` uses simulated data. In `production`, the Python backend owns operational records and rejects requests when identity, configuration, dependencies, or API checks fail. Live wind farm integration, model validation, and release approval remain [open acceptance items](#production-acceptance-boundaries).
 
-The product is positioned as an intelligent platform for wind operations and maintenance. Login imagery and the Demo wind farm illustrate a scenario; they do not define the product's scope or prove field integration or production acceptance.
+[Project status](CURRENT_STATUS.md) · [Change history](https://github.com/Ninemilo/OpenVigil/commits/main/) · [CI runs](https://github.com/Ninemilo/OpenVigil/actions/workflows/ci.yml) · [Release checklist](docs/runbooks/release-acceptance.md)
 
-Current version, remaining work, blockers and verification entry points: [current status](CURRENT_STATUS.md).
-
-**Historical acceptance snapshot (2026-10-07/08).** The following paragraph records the repository review and acceptance boundaries at that time.
+<details>
+<summary>Historical verification notes · October 2026</summary>
 
 Documentation checked against the repository on **2026-10-08**. The current software scope prioritizes **onshore hybrid towers** alongside the existing turbine operations workflow. Structural monitoring, governed retest workflows, and the independent PDF/OCR ingestion path are implemented. The latest document-parser acceptance dated 2026-10-07 is `COMPLETE_LOCAL_SOFTWARE_VERIFIED`; it covers local software and isolated Linux execution. Field accuracy, real calibration and procedures, shadow operation, and formal release qualification remain `UNVERIFIED`. [Execution progress](EXECUTION_PROGRESS.md) separates current conclusions from historical snapshots.
+
+</details>
 
 ## Installation
 
@@ -75,7 +86,13 @@ The repository uses `pnpm-lock.yaml`. Do not generate or commit `package-lock.js
 pnpm dev
 ```
 
-Open `http://localhost:3000`. The default Demo includes 64 deterministic turbine assets, the WT-023 main-bearing anomaly scenario, D1 workflow state, finite SSE streams, simulated WebSockets, and an Agent runtime with 16 tools. It supports product demonstrations, screenshots, and regression checks.
+Open [localhost:3000](http://localhost:3000) and select **使用指南** (User Guide) → **第一次练习 · WT-023**, or open the [WT-023 walkthrough](http://localhost:3000/guide/wt-023-walkthrough) directly. Use the guide’s links to visit each workspace. Return to the guide between steps.
+
+1. In **告警中心** (Alarms), search for `MB-VIB-RMS-HI` and check the turbine ID and reading.
+2. Open `MISSION-2026-0823` from the guide. Check **证据** (Evidence) and **工程师审批** (Engineer approval).
+3. In **工单中心** (Work orders), search for `WO-20260823-017` and verify that it lists five tasks for WT-023.
+
+The read-only demo includes 64 simulated turbines, D1 workflow state, finite SSE streams, simulated WebSockets, and 16 agent tools. The [browser test](tests/e2e/user-guide.spec.ts) covers the walkthrough.
 
 ### Production build
 
@@ -357,7 +374,13 @@ Retrieval compares only vectors from the current embedding provider/model. After
 
 ### Real-model regression evaluation
 
-Run from `backend/` with `.venv` activated. The command reads the existing LiteLLM configuration from the root `.env`, makes real provider calls, and incurs charges. Deterministic substitutes are not accepted.
+To check how OpenVigil scores citations, missing evidence, and model costs without making API calls, run the scoring tests from `backend/` with the test dependencies installed.
+
+```bash
+python -m pytest tests/test_reasoning_evaluation.py -q
+```
+
+**The next command makes paid API calls.** To evaluate a live model, activate `.venv` in `backend/` and check the LiteLLM configuration in the root `.env`. The evaluator requires a real provider and rejects deterministic substitutes.
 
 ```powershell
 python -m windops_backend.operations.reasoning_eval --cases evaluations/wind-diagnosis-v1.json --pricing evaluations/siliconflow-v3.2-pricing.json --report ../.artifacts/improvements/reasoning-current.json
@@ -373,7 +396,7 @@ Keep a reviewed report that passes the absolute gates, then add `--baseline <rep
 
 ## Development
 
-`docs/` is a local-only documentation directory and is excluded from Git commits and GitHub distribution. Root documents marked “local-only document” refer to materials available to maintainers with local copies; a clean clone does not include them. The artifact policy required by CI lives in `scripts/repository-artifact-policy.json` and prohibits tracking files under `docs/`. Repository formatting checks do not depend on the local documentation directory.
+The [repository policy](scripts/repository-artifact-policy.json) lists the documents under `docs/` included in a clean clone. Other files in that directory stay local. Repository formatting checks run without them.
 
 ### Web
 
@@ -456,7 +479,7 @@ uv run python -m pytest tests -q -k "care and not external_release"
 
 SQLite tests use deterministic embeddings, an in-memory artifact verifier, and an in-memory graph substitute. They do not replace acceptance against PostgreSQL, TimescaleDB, MinIO, Neo4j, or real model providers.
 
-Test counts come from command and CI discovery results. In ordinary local runs without external resources, `external_release` tests may be skipped; those skips do not count as release passes. Designated external acceptance environments must set `WINDOPS_FAIL_ON_SKIPPED=1`, making any skip a failure, and retain actual evidence according to the release acceptance checklist (local-only document: `docs/runbooks/release-acceptance.md`).
+Test counts come from command and CI discovery results. In ordinary local runs without external resources, `external_release` tests may be skipped; those skips do not count as release passes. Designated external acceptance environments must set `WINDOPS_FAIL_ON_SKIPPED=1`, making any skip a failure, and retain actual evidence according to the [release acceptance checklist](docs/runbooks/release-acceptance.md).
 
 ## Production acceptance boundaries
 
@@ -474,16 +497,11 @@ Cloudflare Sites hosts only the Web application and identity gateway; it does no
 
 ## Contributing
 
-See the [contributing guide (Chinese)](./CONTRIBUTING.md) for development setup, validation requirements, and the PR process, and the [security policy (Chinese)](./SECURITY.md) for vulnerability reporting and credential protection.
+[Ninemilo](https://github.com/Ninemilo) maintains OpenVigil. [Open an issue](https://github.com/Ninemilo/OpenVigil/issues/new) with the commit, runtime mode, steps to reproduce, and expected and actual behavior. Report suspected vulnerabilities privately through the [security policy](SECURITY.md).
 
-Issues and Pull Requests are welcome for:
+Good places to start include improving keyboard navigation in the [user guide](app/guide/guide-article.tsx), adding a synthetic case with [separate scoring labels](backend/tests/fixtures/workflow-eval/README.md), or testing [work order recovery after a network outage](tests/e2e/work-order-weak-network.spec.ts).
 
-- Real problems in workflow completion, permissions, idempotency, or recovery.
-- Accessibility, responsive layouts, data visualization, and runtime-state presentation.
-- Capabilities with real data sources, a permission model, and acceptance criteria.
-- Tests that reproduce issues and verify actual behavior.
-
-Do not manufacture passing results by deleting failed tests, weakening assertions, returning hardcoded values, silently swallowing errors, or falling back to fixtures.
+Follow the [contribution guide (Chinese)](CONTRIBUTING.md). Keep each pull request focused, include a regression test for fixes, and report the checks you ran and any skipped or failing cases. Use synthetic or sanitized examples and keep existing assertions intact.
 
 ## License
 

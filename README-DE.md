@@ -20,6 +20,7 @@
   <a href="#architektur">Architektur</a> ·
   <a href="#modellkonfiguration">Modellkonfiguration</a> ·
   <a href="#entwicklung">Entwicklung</a> ·
+  <a href="#mitwirken">Mitwirken</a> ·
   <a href="#lizenz">Lizenz</a>
 </p>
 
@@ -29,9 +30,11 @@
   <img src="public/openvigil-command-center.png" alt="OpenVigil Betriebszentrale" width="960">
 </p>
 
-> _Informationen zur Betriebsführung von Windenergieanlagen sind häufig über Anlagen, SCADA, Alarme, Modelle, menschliche Freigaben, Arbeitsaufträge und Nachweise vor Ort verteilt. Die Herausforderung besteht darin, jede Einschätzung auf eine Quelle zurückzuführen, jede Entscheidung einer verantwortlichen Person zuzuordnen und das Ergebnis jeder Maßnahme überprüfen zu können._
->
-> _OpenVigil verbindet „Überwachung → Alarme → Mission → Diagnose → menschliche Entscheidungen → Arbeitsaufträge → Nachweise vor Ort → erneute Zustandsbewertung → Wissensaktualisierung“ zu einem nachvollziehbaren, wiederherstellbaren und durch Berechtigungen geregelten Ablauf. KI ordnet Nachweise und schlägt Alternativen vor; Menschen genehmigen Maßnahmen mit hohem Risiko._
+## WT-023 im Demo-Modus
+
+Verfolgen Sie den [Vibrationsalarm](public/guide/wt-023/01-alarm-details.png) am Hauptlager über die [Diagnosegrundlage](public/guide/wt-023/02-mission-evidence.png) bis zur [menschlichen Freigabe](public/guide/wt-023/03-approval.png) und zum [Arbeitsauftrag](public/guide/wt-023/04-detail.png). Die Demo erfordert weder Betriebsdaten noch einen API-Schlüssel.
+
+[Sechs synthetische Testfälle](backend/evaluations/wind-diagnosis-v1.json) prüfen unter anderem, ob die KI bei fehlenden Messwerten auf eine Diagnose verzichtet.
 
 ## Projektstatus
 
@@ -42,9 +45,12 @@ Das Produkt ist als intelligente Plattform für die Betriebsführung und Instand
 
 Aktueller Versionsstand, offene Aufgaben, Blockaden und Prüfpfade: [aktueller Status](CURRENT_STATUS.md).
 
-**Historischer Abnahmestand (2026-10-07/08).** Der folgende Absatz dokumentiert die damalige Repository-Prüfung und die Abnahmegrenzen.
+<details>
+<summary>Historischer Abnahmestand · 2026-10</summary>
 
 Diese Dokumentation wurde am **2026-10-08** mit dem Repository abgeglichen. Der aktuelle Softwareumfang priorisiert **Onshore-Hybridtürme** zusätzlich zum bestehenden Anlagenbetrieb. Strukturüberwachung, geregelte Nachmessungen und die unabhängige PDF/OCR-Wissensaufnahme sind implementiert. Die jüngste Parser-Abnahme vom 2026-10-07 ist `COMPLETE_LOCAL_SOFTWARE_VERIFIED` und umfasst lokale Software sowie isolierte Linux-Ausführung. Feldgenauigkeit, reale Kalibrierung und Verfahren, Schattenbetrieb und formale Release-Qualifikation bleiben `UNVERIFIED`. Der [Ausführungsstand](EXECUTION_PROGRESS.md) trennt aktuelle Ergebnisse von historischen Snapshots.
+
+</details>
 
 ## Installation
 
@@ -373,7 +379,7 @@ Bewahren Sie einen geprüften Bericht auf, der die absoluten Kriterien erfüllt,
 
 ## Entwicklung
 
-`docs/` ist ein rein lokales Dokumentationsverzeichnis und wird weder in Git committet noch über GitHub verteilt. Als „nur lokales Dokument“ gekennzeichnete Stammverzeichnis-Dokumente verweisen auf Materialien, die Maintainern mit lokalen Kopien zur Verfügung stehen; ein sauberer Clone enthält sie nicht. Die von CI benötigte Artefaktrichtlinie liegt in `scripts/repository-artifact-policy.json` und verbietet das Tracking von Dateien unter `docs/`. Formatprüfungen des Repositorys hängen nicht vom lokalen Dokumentationsverzeichnis ab.
+Die [Repository-Richtlinie](scripts/repository-artifact-policy.json) legt fest, welche Dateien aus `docs/` im Repository enthalten sind. Die übrigen Dokumente bleiben lokal.
 
 ### Web
 
@@ -456,7 +462,7 @@ uv run python -m pytest tests -q -k "care and not external_release"
 
 SQLite-Tests verwenden deterministische Embeddings sowie Artefaktprüfer und Graphersatz im Arbeitsspeicher. Sie ersetzen keine Abnahme mit PostgreSQL, TimescaleDB, MinIO, Neo4j oder realen Modellanbietern.
 
-Die Testanzahl ergibt sich aus der automatischen Ermittlung durch Befehle und CI. Bei gewöhnlichen lokalen Durchläufen ohne externe Ressourcen können `external_release`-Tests übersprungen werden; diese übersprungenen Tests gelten nicht als bestandene Release-Prüfungen. Vorgesehene externe Abnahmeumgebungen müssen `WINDOPS_FAIL_ON_SKIPPED=1` setzen, wodurch jedes Überspringen als Fehler gilt, und echte Nachweise gemäß der Release-Abnahmecheckliste aufbewahren (nur lokales Dokument: `docs/runbooks/release-acceptance.md`).
+Die Testanzahl ergibt sich aus der automatischen Ermittlung durch Befehle und CI. Bei gewöhnlichen lokalen Durchläufen ohne externe Ressourcen können `external_release`-Tests übersprungen werden; diese übersprungenen Tests gelten nicht als bestandene Release-Prüfungen. Vorgesehene externe Abnahmeumgebungen müssen `WINDOPS_FAIL_ON_SKIPPED=1` setzen, wodurch jedes Überspringen als Fehler gilt, und echte Nachweise gemäß der [Release-Abnahmecheckliste](docs/runbooks/release-acceptance.md) aufbewahren.
 
 ## Grenzen der Produktionsabnahme
 

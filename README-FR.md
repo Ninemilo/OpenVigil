@@ -20,6 +20,7 @@
   <a href="#architecture">Architecture</a> ·
   <a href="#configuration-des-modèles">Configuration des modèles</a> ·
   <a href="#développement">Développement</a> ·
+  <a href="#contribuer">Contribuer</a> ·
   <a href="#licence">Licence</a>
 </p>
 
@@ -29,9 +30,11 @@
   <img src="public/openvigil-command-center.png" alt="Centre de conduite OpenVigil" width="960">
 </p>
 
-> _Les informations d’exploitation éolienne sont souvent dispersées entre actifs, SCADA, alarmes, modèles, validations humaines, ordres de travail et preuves de terrain. Le défi consiste à donner une source à chaque appréciation, un responsable à chaque décision et un résultat vérifiable à chaque action._
->
-> _OpenVigil relie « surveillance → alarmes → Mission → diagnostic → décisions humaines → ordres de travail → preuves de terrain → réévaluation de l’état → mise à jour des connaissances » dans un processus traçable, récupérable et encadré par des permissions. L’IA organise les preuves et propose des alternatives ; les personnes autorisent les actions à haut risque._
+## Démonstration sur l’éolienne WT-023
+
+Suivez l’[alarme de vibration](public/guide/wt-023/01-alarm-details.png) du roulement principal, puis consultez les [éléments du diagnostic](public/guide/wt-023/02-mission-evidence.png), la [validation humaine](public/guide/wt-023/03-approval.png) et l’[ordre de travail](public/guide/wt-023/04-detail.png). La démonstration fonctionne sans données privées ni clé API.
+
+Les [six cas synthétiques](backend/evaluations/wind-diagnosis-v1.json) permettent notamment de vérifier que l’IA s’abstient de poser un diagnostic en l’absence de mesures.
 
 ## État du projet
 
@@ -42,9 +45,12 @@ Le produit est une plateforme intelligente d’exploitation et de maintenance é
 
 Version actuelle, travaux restants, blocages et points de vérification : [état actuel](CURRENT_STATUS.md).
 
-**Instantané historique de recette (2026-10-07/08).** Le paragraphe suivant conserve la revue du dépôt et les limites de recette de cette période.
+<details>
+<summary>Historique de la recette · 2026-10</summary>
 
 Documentation vérifiée avec le dépôt le **2026-10-08**. Le périmètre actuel privilégie les **tours hybrides terrestres** en complément de la maintenance existante des éoliennes. La surveillance structurelle, les nouvelles mesures gouvernées et l’ingestion PDF/OCR indépendante sont implémentées. La dernière recette du parseur, datée du 2026-10-07, est `COMPLETE_LOCAL_SOFTWARE_VERIFIED` et couvre le logiciel local et l’exécution Linux isolée. La précision terrain, l’étalonnage et les procédures réels, le fonctionnement en observation et la qualification formelle de livraison restent `UNVERIFIED`. Le [suivi](EXECUTION_PROGRESS.md) distingue conclusions actuelles et instantanés historiques.
+
+</details>
 
 ## Installation
 
@@ -373,7 +379,7 @@ Conservez un rapport examiné qui satisfait les contrôles absolus, puis ajoutez
 
 ## Développement
 
-`docs/` est un répertoire de documentation exclusivement local, exclu des commits Git et de la distribution GitHub. Les documents racine marqués « document uniquement local » désignent des ressources accessibles aux mainteneurs disposant de copies locales ; un clone propre ne les contient pas. La politique d’artefacts requise par CI est dans `scripts/repository-artifact-policy.json` et interdit le suivi de fichiers sous `docs/`. Les contrôles de format du dépôt ne dépendent pas du répertoire de documentation local.
+La [politique du dépôt](scripts/repository-artifact-policy.json) précise quels fichiers de `docs/` accompagnent le code. Les autres documents restent en local.
 
 ### Web
 
@@ -456,7 +462,7 @@ uv run python -m pytest tests -q -k "care and not external_release"
 
 Les tests SQLite utilisent des embeddings déterministes, un vérificateur d’artefacts en mémoire et un substitut de graphe en mémoire. Ils ne remplacent pas une recette avec PostgreSQL, TimescaleDB, MinIO, Neo4j ou de vrais fournisseurs de modèles.
 
-Le nombre de tests provient de la découverte automatique par les commandes et CI. Lors d’exécutions locales ordinaires sans ressources externes, des tests `external_release` peuvent être ignorés ; ces tests ignorés ne comptent pas comme validations de livraison. Les environnements externes de recette désignés doivent définir `WINDOPS_FAIL_ON_SKIPPED=1`, faisant de tout test ignoré un échec, et conserver les preuves réelles selon la liste de recette de livraison (document uniquement local : `docs/runbooks/release-acceptance.md`).
+Le nombre de tests provient de la découverte automatique par les commandes et CI. Lors d’exécutions locales ordinaires sans ressources externes, des tests `external_release` peuvent être ignorés ; ces tests ignorés ne comptent pas comme validations de livraison. Les environnements externes de recette désignés doivent définir `WINDOPS_FAIL_ON_SKIPPED=1`, faisant de tout test ignoré un échec, et conserver les preuves réelles selon la [liste de recette de livraison](docs/runbooks/release-acceptance.md).
 
 ## Limites de la recette en production
 

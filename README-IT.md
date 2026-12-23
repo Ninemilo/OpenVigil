@@ -20,6 +20,7 @@
   <a href="#architettura">Architettura</a> ·
   <a href="#configurazione-dei-modelli">Configurazione dei modelli</a> ·
   <a href="#sviluppo">Sviluppo</a> ·
+  <a href="#contribuire">Contribuire</a> ·
   <a href="#licenza">Licenza</a>
 </p>
 
@@ -29,9 +30,11 @@
   <img src="public/openvigil-command-center.png" alt="Centro operativo OpenVigil" width="960">
 </p>
 
-> _Le informazioni sulla gestione eolica sono spesso distribuite tra impianti, SCADA, allarmi, modelli, approvazioni umane, ordini di lavoro ed evidenze sul campo. La sfida consiste nell’associare una fonte a ogni valutazione, un responsabile a ogni decisione e un risultato verificabile a ogni azione._
->
-> _OpenVigil collega «monitoraggio → allarmi → Mission → diagnosi → decisioni umane → ordini di lavoro → evidenze sul campo → rivalutazione dello stato → aggiornamento delle conoscenze» in un flusso tracciabile, recuperabile e regolato da autorizzazioni. L’IA organizza le evidenze e propone alternative; le persone autorizzano le azioni ad alto rischio._
+## Dimostrazione della turbina WT-023
+
+Parti dall’[allarme di vibrazione](public/guide/wt-023/01-alarm-details.png) del cuscinetto principale ed esamina i [dati della diagnosi](public/guide/wt-023/02-mission-evidence.png), l’[approvazione del tecnico](public/guide/wt-023/03-approval.png) e l’[ordine di lavoro](public/guide/wt-023/04-detail.png). La demo funziona senza dati privati né chiavi API.
+
+I [sei casi sintetici](backend/evaluations/wind-diagnosis-v1.json) consentono di verificare se l’IA si astiene dalla diagnosi quando mancano le misurazioni.
 
 ## Stato del progetto
 
@@ -42,9 +45,12 @@ Il prodotto è concepito come piattaforma intelligente per la gestione e la manu
 
 Versione attuale, attività aperte, blocchi e punti di verifica: [stato attuale](CURRENT_STATUS.md).
 
-**Istantanea storica del collaudo (2026-10-07/08).** Il paragrafo seguente conserva la verifica del repository e i limiti del collaudo di quel periodo.
+<details>
+<summary>Cronologia dei collaudi · 2026-10</summary>
 
 Documentazione verificata rispetto al repository il **2026-10-08**. L’ambito attuale privilegia le **torri ibride onshore** insieme al flusso esistente di manutenzione delle turbine. Monitoraggio strutturale, nuove misurazioni governate e acquisizione PDF/OCR indipendente sono implementati. L’ultimo collaudo del parser, del 2026-10-07, è `COMPLETE_LOCAL_SOFTWARE_VERIFIED` e copre software locale ed esecuzione Linux isolata. Accuratezza sul campo, calibrazione e procedure reali, esercizio in osservazione e qualifica formale di rilascio restano `UNVERIFIED`. Il [progresso](EXECUTION_PROGRESS.md) distingue conclusioni attuali e istantanee storiche.
+
+</details>
 
 ## Installazione
 
@@ -373,7 +379,7 @@ Conservare un report verificato che superi i controlli assoluti, poi aggiungere 
 
 ## Sviluppo
 
-`docs/` è una directory di documentazione esclusivamente locale, esclusa dai commit Git e dalla distribuzione GitHub. I documenti nella radice contrassegnati «documento solo locale» rimandano a materiali disponibili ai manutentori con copie locali; un clone pulito non li include. La politica degli artefatti richiesta da CI è in `scripts/repository-artifact-policy.json` e vieta il tracciamento dei file sotto `docs/`. I controlli di formattazione del repository non dipendono dalla documentazione locale.
+Le [regole del repository](scripts/repository-artifact-policy.json) indicano quali file di `docs/` sono distribuiti con il codice. Gli altri documenti restano in locale.
 
 ### Web
 
@@ -456,7 +462,7 @@ uv run python -m pytest tests -q -k "care and not external_release"
 
 I test SQLite usano embedding deterministici, un verificatore di artefatti in memoria e un sostituto del grafo in memoria. Non sostituiscono il collaudo con PostgreSQL, TimescaleDB, MinIO, Neo4j o fornitori di modelli reali.
 
-Il numero di test deriva dal rilevamento automatico dei comandi e di CI. Nelle esecuzioni locali ordinarie prive di risorse esterne, i test `external_release` possono essere saltati; questi test saltati non contano come collaudi di rilascio superati. Gli ambienti esterni di collaudo designati devono impostare `WINDOPS_FAIL_ON_SKIPPED=1`, rendendo ogni test saltato un errore, e conservare evidenze reali secondo la checklist di accettazione del rilascio (documento solo locale: `docs/runbooks/release-acceptance.md`).
+Il numero di test deriva dal rilevamento automatico dei comandi e di CI. Nelle esecuzioni locali ordinarie prive di risorse esterne, i test `external_release` possono essere saltati; questi test saltati non contano come collaudi di rilascio superati. Gli ambienti esterni di collaudo designati devono impostare `WINDOPS_FAIL_ON_SKIPPED=1`, rendendo ogni test saltato un errore, e conservare evidenze reali secondo la [checklist di accettazione del rilascio](docs/runbooks/release-acceptance.md).
 
 ## Limiti del collaudo in produzione
 
