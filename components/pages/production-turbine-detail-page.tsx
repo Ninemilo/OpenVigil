@@ -1,22 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import {
-  Activity,
-  Bot,
-  CalendarClock,
-  ClipboardCheck,
-  FileText,
-  MapPin,
-  Radio,
-  TowerControl,
-} from "lucide-react";
+import { Activity, ClipboardCheck, FileText, MapPin, Radio } from "lucide-react";
 
 import { HealthBadge, StatusBadge } from "@/components/data-display/status-badge";
 import { AppShell } from "@/components/layout/app-shell";
-import { PageHeader } from "@/components/layout/page-header";
-import { Card, CardHeader, KeyValue } from "@/components/ui/primitives";
+import { AssetProfile, TelemetryPanel, TurbineHeader } from "./turbine-detail-panels";
+import { Button, Card, CardHeader, KeyValue } from "@/components/ui/primitives";
 import { apiGet } from "@/lib/api-client";
 
 type AssetDetailEnvelope = {
@@ -123,71 +113,33 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
 
   return (
     <AppShell runtimeMode="production" activePath={`/turbines/${turbineId}`}>
-      <PageHeader
-        eyebrow="数字资产"
-        title={asset ? `${asset.id} · ${asset.model}` : turbineId}
-        description="生产资产主数据、最新遥测、健康、告警、Mission、工单与文档关联"
-        breadcrumb={[
-          "资产与监测",
-          { label: "风场", href: "/wind-farms" },
-          asset?.windFarmName ?? "生产风场",
-          turbineId,
-        ]}
-        meta={
-          <>
-            <StatusBadge
-              value={detailQuery.isError ? "degraded" : (asset?.status ?? "loading")}
-              label={detailQuery.isError ? "资产读取失败" : (asset?.status ?? "读取中")}
-              tone={detailQuery.isError ? "critical" : undefined}
-              pulse={!detailQuery.isError && asset?.status === "running"}
-            />
-            {asset ? <HealthBadge score={asset.healthScore} /> : null}
-            <span className="page-meta-text">
-              {snapshot ? `快照 ${dateTime(snapshot.snapshotAt)}` : "不回退到演示资产"}
-            </span>
-          </>
+      <TurbineHeader
+        turbineId={turbineId}
+        model={asset?.model}
+        farmName={asset?.windFarmName ?? "生产风场"}
+        description={
+          snapshot
+            ? `生产资产、遥测与关联记录 · 快照 ${dateTime(snapshot.snapshotAt)}`
+            : "生产资产、遥测与关联记录 · 不回退到演示资产"
         }
-        actions={
-          <>
-            <Link
-              className="button button--secondary button--md"
-              href={`/scada?turbineId=${encodeURIComponent(turbineId)}`}
-            >
-              <Activity size={15} /> 历史趋势
-            </Link>
-            <Link
-              className="button button--secondary button--md"
-              href={`/work-orders?turbineId=${encodeURIComponent(turbineId)}`}
-            >
-              <CalendarClock size={15} /> 维护计划
-            </Link>
-            <Link
-              className="button button--primary button--md"
-              href={
-                snapshot?.context.missionId
-                  ? `/missions/${snapshot.context.missionId}`
-                  : "/missions"
+        status={
+          <StatusBadge
+            value={detailQuery.isError ? "degraded" : (asset?.status ?? "loading")}
+            label={detailQuery.isError ? "资产读取失败" : (asset?.status ?? "读取中")}
+            tone={detailQuery.isError ? "critical" : undefined}
+          />
+        }
+        healthScore={asset?.healthScore}
+        diagnosis={
+          snapshot?.context.missionId
+            ? {
+                href: `/missions/${encodeURIComponent(snapshot.context.missionId)}`,
+                label: "打开关联 Mission",
               }
-            >
-              <Bot size={15} /> {snapshot?.context.missionId ? "打开关联 Mission" : "Mission 中心"}
-            </Link>
-          </>
+            : { href: "/missions", label: "Mission 中心" }
         }
-      />
-
-      {detailQuery.isPending ? (
-        <Card className="view-empty-state" role="status">
-          正在读取生产资产快照…
-        </Card>
-      ) : null}
-      {detailQuery.isError ? (
-        <Card className="view-empty-state" role="alert">
-          资产不存在或生产后端不可用；页面已失败关闭，不会显示同编号演示机组。
-        </Card>
-      ) : null}
-
-      {snapshot && asset ? (
-        <>
+      >
+        {snapshot && (
           <nav className="detail-tabs" aria-label="机组详情标签页">
             <a className="active" href="#overview">
               概览
@@ -211,36 +163,64 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
               文档 <span>{snapshot.documents.length}</span>
             </a>
           </nav>
+        )}
+      </TurbineHeader>
+      {detailQuery.isPending ? (
+        <Card className="view-empty-state" role="status">
+          正在读取生产资产快照…
+        </Card>
+      ) : null}
+      {detailQuery.isError ? (
+        <Card className="view-empty-state" role="alert">
+          资产不存在或生产后端不可用，未加载演示机组。{" "}
+          <Button disabled={detailQuery.isFetching} onClick={() => void detailQuery.refetch()}>
+            重试读取资产
+          </Button>
+        </Card>
+      ) : null}
 
-          <div className="asset-overview-grid" id="overview">
-            <Card className="asset-hero-card">
-              <div className="asset-hero-card__visual">
-                <span className="asset-hero-grid" />
-                <TowerControl size={88} strokeWidth={1.2} />
-                <span className="asset-hero-card__tag">生产资产</span>
-              </div>
-              <div className="asset-hero-card__content">
-                <span className="eyebrow">资产档案</span>
-                <h2>{asset.id}</h2>
-                <p>
-                  {asset.manufacturer === "unconfigured" ? "制造商未配置" : asset.manufacturer} ·{" "}
-                  {asset.model}
-                </p>
-                <div className="asset-profile-list">
-                  <KeyValue label="风场" value={asset.windFarmName ?? asset.windFarmId} />
-                  <KeyValue label="资产状态" value={asset.status} />
-                  <KeyValue label="健康度" value={`${asset.healthScore}/100`} />
-                  <KeyValue label="主数据更新" value={dateTime(asset.updatedAt)} />
-                </div>
-              </div>
-            </Card>
-
-            <Card className="asset-live-card" id="telemetry">
-              <CardHeader
-                eyebrow="最新遥测"
-                title="质量感知运行参数"
-                description={`${snapshot.telemetry.length} 个真实变量；缺失变量不会补演示值`}
-              />
+      {snapshot && asset ? (
+        <>
+          <div className="asset-overview-grid asset-overview-grid--production" id="overview">
+            <AssetProfile
+              id={asset.id}
+              model={asset.model}
+              manufacturer={
+                asset.manufacturer === "unconfigured" ? "制造商未配置" : asset.manufacturer
+              }
+              assessment={
+                <section
+                  className="bearing-focus-card"
+                  data-tone={snapshot.context.activeAlarmCount > 0 ? "warning" : "neutral"}
+                >
+                  <div className="bearing-focus-card__header">
+                    <h2>资产运行状态</h2>
+                    <StatusBadge value={asset.status} />
+                  </div>
+                  <div className="risk-stat-grid">
+                    <div>
+                      <small>整机健康度</small>
+                      <strong>{asset.healthScore} / 100</strong>
+                    </div>
+                    <div>
+                      <small>活跃告警</small>
+                      <strong>{snapshot.context.activeAlarmCount} 条</strong>
+                    </div>
+                  </div>
+                  <KeyValue label="关联 Mission" value={snapshot.context.missionId ?? "—"} mono />
+                  <KeyValue label="关联工单" value={snapshot.context.workOrderId ?? "—"} mono />
+                </section>
+              }
+            >
+              <KeyValue label="风场" value={asset.windFarmName ?? asset.windFarmId} />
+              <KeyValue label="资产状态" value={asset.status} />
+              <KeyValue label="主数据更新" value={dateTime(asset.updatedAt)} />
+            </AssetProfile>
+            <TelemetryPanel
+              turbineId={asset.id}
+              production
+              detail={`${snapshot.telemetry.length} 个真实变量 · 缺失变量不补演示值`}
+            >
               <div className="live-metric-grid">
                 {snapshot.telemetry.slice(0, 8).map((signal) => (
                   <div
@@ -262,9 +242,9 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
               {!snapshot.telemetry.length ? (
                 <div className="view-empty-state">尚无质量合格遥测。</div>
               ) : null}
-            </Card>
+            </TelemetryPanel>
 
-            <Card id="health">
+            <Card id="health" className="asset-history-card">
               <CardHeader eyebrow="健康台账" title="健康评估事件" description="按记录时间倒序" />
               <div className="asset-history-list">
                 {snapshot.healthEvents.map((event) => (
@@ -288,7 +268,7 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
               </div>
             </Card>
 
-            <Card>
+            <Card className="asset-history-card">
               <CardHeader
                 eyebrow="GIS / 3D"
                 title="受治理孪生档案"
@@ -316,12 +296,12 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
             </Card>
           </div>
 
-          <section className="dashboard-grid">
-            <Card className="panel panel--alerts" id="alarms">
+          <section className="turbine-ledgers">
+            <Card className="asset-history-card" id="alarms">
               <CardHeader eyebrow="告警" title="资产告警历史" description="权威告警台账" />
               <div className="compact-list">
                 {snapshot.alarms.map((alarm) => (
-                  <Link
+                  <a
                     className="compact-row alarm-row"
                     href={`/alarms?turbineId=${encodeURIComponent(turbineId)}`}
                     key={alarm.id}
@@ -334,7 +314,7 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
                       </small>
                     </span>
                     <StatusBadge value={alarm.status} compact />
-                  </Link>
+                  </a>
                 ))}
                 {!snapshot.alarms.length ? (
                   <div className="view-empty-state">没有告警记录。</div>
@@ -342,13 +322,13 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
               </div>
             </Card>
 
-            <Card className="panel panel--missions" id="missions">
+            <Card className="asset-history-card" id="missions">
               <CardHeader eyebrow="Mission" title="诊断与决策流程" description="全部关联 Mission" />
-              <div className="mission-list">
+              <div className="asset-history-list">
                 {snapshot.missions.map((mission) => (
-                  <Link
-                    className="mission-list-row"
-                    href={`/missions/${mission.id}`}
+                  <a
+                    className="turbine-mission"
+                    href={`/missions/${encodeURIComponent(mission.id)}`}
                     key={mission.id}
                   >
                     <span>
@@ -358,7 +338,7 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
                       </small>
                     </span>
                     <StatusBadge value={mission.status} compact />
-                  </Link>
+                  </a>
                 ))}
                 {!snapshot.missions.length ? (
                   <div className="view-empty-state">没有关联 Mission。</div>
@@ -366,11 +346,11 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
               </div>
             </Card>
 
-            <Card className="panel" id="maintenance">
+            <Card className="asset-history-card" id="maintenance">
               <CardHeader eyebrow="维护" title="工单历史" description="计划、执行与闭环记录" />
               <div className="asset-history-list">
                 {snapshot.workOrders.map((order) => (
-                  <Link
+                  <a
                     href={`/work-orders?turbineId=${encodeURIComponent(turbineId)}`}
                     key={order.id}
                   >
@@ -385,7 +365,7 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
                       </small>
                     </span>
                     <StatusBadge value={order.status} compact />
-                  </Link>
+                  </a>
                 ))}
                 {!snapshot.workOrders.length ? (
                   <div className="view-empty-state">没有工单记录。</div>
@@ -393,7 +373,7 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
               </div>
             </Card>
 
-            <Card className="panel" id="documents">
+            <Card className="asset-history-card" id="documents">
               <CardHeader
                 eyebrow="知识"
                 title="关联受控文档"
@@ -401,7 +381,7 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
               />
               <div className="asset-history-list">
                 {snapshot.documents.map((document) => (
-                  <Link
+                  <a
                     href={`/knowledge?document=${encodeURIComponent(document.id)}`}
                     key={document.id}
                   >
@@ -415,7 +395,7 @@ export function ProductionTurbineDetailPage({ turbineId }: { readonly turbineId:
                       </small>
                     </span>
                     <StatusBadge value={document.vectorized ? "vectorized" : "indexed"} compact />
-                  </Link>
+                  </a>
                 ))}
                 {!snapshot.documents.length ? (
                   <div className="view-empty-state">没有明确关联的已就绪文档。</div>

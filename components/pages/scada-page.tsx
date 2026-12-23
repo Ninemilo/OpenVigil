@@ -23,9 +23,12 @@ import { Button, Card, CardHeader, EmptyState } from "@/components/ui/primitives
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
 import { getTurbine, turbine023 } from "@/lib/farm-data";
-import { scadaSeries } from "@/lib/telemetry-data";
 import { apiGet } from "@/lib/api-client";
-import type { ScadaHistoryRange, ScadaHistorySnapshot } from "@/lib/scada-history";
+import {
+  getScadaHistory,
+  type ScadaHistoryRange,
+  type ScadaHistorySnapshot,
+} from "@/lib/scada-history";
 import type { ScadaSeries } from "@/lib/types";
 import { useRealtimeChannel } from "@/lib/use-realtime-channel";
 import { useProductionEvents } from "@/lib/use-production-events";
@@ -153,23 +156,7 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
     queryKey: ["scada-history", turbineId, range, customWindow, runtimeMode],
     queryFn: ({ signal }) =>
       apiGet<ScadaHistorySnapshot>(`/api/scada-history?${queryParameters}`, signal),
-    initialData:
-      runtimeMode === "demo"
-        ? {
-            data: [...scadaSeries],
-            meta: {
-              count: scadaSeries.length,
-              pointCount: scadaSeries.reduce((total, series) => total + series.points.length, 0),
-              turbineId,
-              range: "24H",
-              interval: "15 min",
-              startsAt: scadaSeries[0]?.points[0]?.timestamp ?? "2026-08-12T10:30:00+08:00",
-              endsAt: "2026-08-13T10:30:00+08:00",
-              snapshotAt: "2026-08-13T10:30:00+08:00",
-              deterministic: true,
-            },
-          }
-        : undefined,
+    initialData: runtimeMode === "demo" ? () => getScadaHistory("24H", turbineId) : undefined,
     enabled: Boolean(turbineId),
     refetchInterval: runtimeMode === "production" && range === "LIVE" ? 30_000 : false,
     // The 24-hour fixture is an SSR/failure fallback, not fresh data for every range key.
@@ -229,7 +216,8 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
   useEffect(() => {
     if (deepLinkApplied.current) return;
     const parameters = new URLSearchParams(window.location.search);
-    const requestedTurbineId = parameters.get("turbineId")?.toUpperCase();
+    const requested = parameters.get("turbineId");
+    const requestedTurbineId = runtimeMode === "demo" ? requested?.toUpperCase() : requested;
     const metric = parameters.get("metric");
     const requestedAssetAvailable = requestedTurbineId
       ? runtimeMode === "demo"
@@ -237,19 +225,21 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
         : Boolean(assetQuery.data?.data.some((asset) => asset.id === requestedTurbineId))
       : true;
     if (runtimeMode === "production" && requestedTurbineId && !assetQuery.data) return;
-    if (runtimeMode === "production" && metric && !availableSeries.length) return;
-    const matchingSeries = metric
-      ? (runtimeMode === "demo" ? scadaSeries : availableSeries).find(
-          (series) => series.metric === metric || series.id === metric,
-        )
-      : undefined;
+    // Series IDs belong to one turbine. Resolve the signal after the target asset loads.
+    if (requestedTurbineId && requestedAssetAvailable && requestedTurbineId !== turbineId) {
+      const timer = window.setTimeout(() => setTurbineId(requestedTurbineId), 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (metric && !availableSeries.length) return;
+    const matchingSeries = availableSeries.find(
+      (series) => series.metric === metric || series.id === metric,
+    );
     const timer = window.setTimeout(() => {
-      if (requestedTurbineId && requestedAssetAvailable) setTurbineId(requestedTurbineId);
       if (matchingSeries) setSelectedId(matchingSeries.id);
       deepLinkApplied.current = true;
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [assetQuery.data, availableSeries, runtimeMode]);
+  }, [assetQuery.data, availableSeries, runtimeMode, turbineId]);
   const turbine =
     runtimeMode === "demo"
       ? (getTurbine(turbineId) ?? turbine023)

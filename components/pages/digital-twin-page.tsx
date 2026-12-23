@@ -223,8 +223,10 @@ export function DigitalTwinPage({ runtimeMode }: { runtimeMode: OpenVigilRuntime
     queryFn: ({ signal }) => apiGet<TurbineCollectionResponse>("/api/turbines", signal),
     enabled: isProduction,
   });
-  const fallbackResponse = useMemo<DigitalTwinResponse>(() => {
-    const snapshot = buildDigitalTwinSnapshot(turbineId)!;
+  const fallbackResponse = useMemo<DigitalTwinResponse | null>(() => {
+    if (isProduction) return null;
+    const snapshot = buildDigitalTwinSnapshot(turbineId);
+    if (!snapshot) return null;
     return {
       data: snapshot,
       meta: {
@@ -236,11 +238,14 @@ export function DigitalTwinPage({ runtimeMode }: { runtimeMode: OpenVigilRuntime
         workflowRevision: 0,
       },
     };
-  }, [turbineId]);
+  }, [isProduction, turbineId]);
   const twinQuery = useQuery({
     queryKey: ["digital-twin", turbineId],
     queryFn: ({ signal }) =>
-      apiGet<DigitalTwinResponse>(`/api/digital-twin?turbineId=${turbineId}`, signal),
+      apiGet<DigitalTwinResponse>(
+        `/api/digital-twin?turbineId=${encodeURIComponent(turbineId)}`,
+        signal,
+      ),
     staleTime: 0,
   });
   const unavailableResponse = useMemo<DigitalTwinResponse>(
@@ -287,7 +292,7 @@ export function DigitalTwinPage({ runtimeMode }: { runtimeMode: OpenVigilRuntime
     }),
     [turbineId],
   );
-  const response = twinQuery.data ?? (isProduction ? unavailableResponse : fallbackResponse);
+  const response = twinQuery.data ?? fallbackResponse ?? unavailableResponse;
   const snapshot = response.data;
   const profileMutation = useMutation({
     mutationFn: async () => {
@@ -328,11 +333,18 @@ export function DigitalTwinPage({ runtimeMode }: { runtimeMode: OpenVigilRuntime
   });
 
   useEffect(() => {
-    const deepLinked = new URLSearchParams(window.location.search).get("turbineId")?.toUpperCase();
-    if (!deepLinked || !/^WT-[A-Z0-9-]+$/.test(deepLinked)) return;
-    const timer = window.setTimeout(() => setTurbineId(deepLinked), 0);
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get("turbineId")?.trim();
+    const deepLinked = isProduction ? requested : requested?.toUpperCase();
+    const subsystem = params.get("subsystem");
+    if (!deepLinked || (!isProduction && !turbines.some((asset) => asset.id === deepLinked)))
+      return;
+    const timer = window.setTimeout(() => {
+      setTurbineId(deepLinked);
+      if (subsystem) setSelectedKey(subsystem);
+    }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [isProduction]);
 
   useEffect(() => {
     if (!isProduction || !assetsQuery.data?.data.length) return;

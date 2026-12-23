@@ -57,13 +57,13 @@ function powerMarkers(data: TimeSeriesPoint[], primary: string, surface: string)
   });
 }
 
-function powerReadout(point: TimeSeriesPoint, unit: string) {
+function powerReadout(point: TimeSeriesPoint, unit: string, precision: number) {
   const row = document.createElement("div");
   row.className = "power-readout";
   const time = document.createElement("span");
   time.textContent = point.timestamp;
   const value = document.createElement("strong");
-  value.textContent = `${point.value.toFixed(1)} ${unit}`;
+  value.textContent = `${point.value.toFixed(precision)} ${unit}`;
   row.appendChild(time);
   row.appendChild(value);
   if (point.aiEvent || point.anomaly) {
@@ -79,6 +79,7 @@ export function TimeSeriesChart({
   data,
   height = 240,
   unit = "MW",
+  precision = 1,
   threshold,
   secondaryData,
   secondaryName,
@@ -89,6 +90,7 @@ export function TimeSeriesChart({
   data: TimeSeriesPoint[];
   height?: number;
   unit?: string;
+  precision?: number;
   threshold?: number;
   secondaryData?: TimeSeriesPoint[];
   secondaryName?: string;
@@ -159,9 +161,11 @@ export function TimeSeriesChart({
                 "border-radius:16px;backdrop-filter:blur(16px);box-shadow:var(--shadow-sm)",
               padding: [7, 12],
               formatter: ([sample]: { dataIndex: number }[]) =>
-                sample && data[sample.dataIndex] ? powerReadout(data[sample.dataIndex], unit) : "",
+                sample && data[sample.dataIndex]
+                  ? powerReadout(data[sample.dataIndex], unit, precision)
+                  : "",
             }),
-            valueFormatter: (value: unknown) => `${Number(value).toFixed(1)} ${unit}`,
+            valueFormatter: (value: unknown) => `${Number(value).toFixed(precision)} ${unit}`,
           },
       xAxis: {
         type: "category",
@@ -293,6 +297,7 @@ export function TimeSeriesChart({
     dashboard,
     data,
     primaryName,
+    precision,
     secondaryData,
     secondaryName,
     themeRevision,
