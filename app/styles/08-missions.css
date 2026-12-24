@@ -40,285 +40,536 @@
   overflow-wrap: anywhere;
 }
 
-.mission-summary {
-  background: var(--glass);
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--glass-shadow);
-  display: grid;
-  grid-template-columns: repeat(4, 1fr) 1.2fr;
-  margin-bottom: 9px;
-  overflow: hidden;
+/* finesse · register=product · A=aurora-sky-yellow · B=700/500 · C=mission-stages
+ * D=CSS-state · E=liquid-glass · SOUL=6 SPECTACLE=2 DENSITY=7 */
+.mission-center {
+  container: missions / inline-size;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  --mission-inset: color-mix(in srgb, var(--surface) 76%, transparent);
 }
-.mission-summary > div {
-  align-items: center;
-  display: flex;
-  gap: 9px;
-  min-height: 67px;
-  padding: 10px 13px;
+.mission-center .breadcrumb {
+  margin-bottom: 6px;
+  line-height: 16px;
 }
-.mission-summary > div + div {
-  border-left: 1px solid var(--border);
+.mission-center .breadcrumb svg {
+  display: none;
 }
-.mission-summary__icon {
-  align-items: center;
-  background: var(--info-soft);
-  border-radius: 5px;
-  color: var(--info);
-  display: flex;
-  height: 31px;
-  justify-content: center;
-  width: 31px;
+.mission-center .breadcrumb > span + span::before {
+  content: "/";
+  margin-inline: 6px;
 }
-.mission-summary__icon--warning {
-  background: var(--warning-soft);
-  color: var(--warning);
-}
-.mission-summary__icon--maintenance {
-  background: var(--maintenance-soft);
-  color: var(--maintenance);
-}
-.mission-summary__icon--success {
-  background: var(--success-soft);
-  color: var(--success);
-}
-.mission-summary > div > span:nth-child(2),
-.mission-throughput > span {
-  display: flex;
-  flex-direction: column;
-}
-.mission-summary small {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
+.mission-center h1 {
+  margin: 0;
+  font-size: 30px;
   font-weight: 700;
 }
-.mission-summary strong {
-  font-size: 15px;
-  margin-top: 3px;
+.mission-center .page-header__copy > p {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 20px;
 }
-.mission-throughput em {
-  color: var(--success);
-  font-size: var(--font-metadata);
-  font-style: normal;
+.mission-center .page-header__actions {
+  flex-direction: column;
+  align-items: flex-end;
+  margin-top: -20px;
+  gap: 10px;
+}
+.mission-actions,
+.mission-toolbar,
+.mission-filters:not([hidden]),
+.mission-ledger-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--font-secondary);
+}
+.mission-actions,
+.mission-toolbar {
+  justify-content: flex-end;
+  max-width: 100%;
+}
+.mission-actions a {
+  padding: 8px 13px;
+  gap: 8px;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  line-height: 18px;
+}
+.mission-actions a svg {
+  flex: none;
+}
+.mission-toolbar .search-field,
+.mission-filters .select-field {
+  height: 34px;
+  background: var(--mission-inset);
+  border-color: var(--glass-edge);
+}
+.mission-toolbar .search-field {
+  min-width: 0;
+  width: 196px;
+  padding-inline: 12px;
+}
+.mission-toolbar .search-field:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.mission-toolbar .button--sm {
+  min-height: 34px;
+  font-size: var(--font-secondary);
+}
+.mission-toolbar .button[aria-expanded="true"] {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.mission-pills {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--surface-strong) 58%, transparent);
+  border: 1px solid var(--glass-edge);
+}
+.mission-pills button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 26px;
+  font-size: var(--font-secondary);
+  padding-inline: 10px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+  border-radius: 99px;
+  box-shadow: none;
+  backdrop-filter: none;
+  color: var(--foreground-subtle);
+  cursor: pointer;
+}
+.mission-pills button::before {
+  content: none;
+}
+.mission-pills button:has(svg) {
+  width: 31px;
+  padding: 0;
+}
+.mission-pills button:hover {
+  background: var(--glass-inset);
+}
+.mission-pills button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+  font-weight: 650;
+}
+.mission-filters {
+  padding: 12px 16px;
+  margin-bottom: 20px;
+}
+.mission-filters label,
+.mission-filters select,
+.mission-filters .button {
+  max-width: 100%;
+  min-width: 0;
+}
+.mission-filters .button:last-child {
   margin-left: auto;
+}
+.mission-detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.mission-detail-toggle input {
+  accent-color: var(--primary);
+}
+.mission-summary {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.mission-summary .card {
+  padding: 16px;
+  display: grid;
+  gap: 4px;
+}
+.mission-summary small {
+  font-size: var(--font-secondary);
+  line-height: 16px;
+  color: var(--foreground-subtle);
+}
+.mission-summary strong {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 32px;
 }
 .mission-kanban {
   display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(8, minmax(235px, 1fr));
-  min-height: 580px;
-  overflow-x: auto;
-  padding-bottom: 8px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+.kanban-outcomes {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
 }
 .kanban-column {
-  align-self: start;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  min-height: 520px;
-  overflow: hidden;
+  padding: 16px;
+  min-height: 260px;
+  min-width: 0;
 }
 .kanban-column > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
-  padding: 11px 10px;
 }
-.kanban-column > header > span {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-}
-.kanban-column > header strong {
+.kanban-column h2 {
+  margin: 0;
   font-size: var(--font-secondary);
+  line-height: 16px;
+  font-weight: 700;
 }
-.kanban-column > header em {
-  align-items: center;
-  background: var(--surface-strong);
-  border-radius: 8px;
-  color: var(--foreground-subtle);
-  display: flex;
+.kanban-column > header span {
+  padding: 2px 8px;
   font-size: var(--font-metadata);
-  font-style: normal;
-  height: 16px;
-  justify-content: center;
-  margin-left: auto;
-  min-width: 16px;
-  padding: 0 4px;
-}
-.kanban-column > header small {
-  color: var(--foreground-subtle);
-  display: block;
-  font-size: var(--font-metadata);
-  margin: 4px 0 0 12px;
-}
-.kanban-status-dot {
-  background: var(--info);
+  line-height: 16.5px;
+  font-weight: 700;
+  color: var(--foreground-muted);
+  background: var(--mission-inset);
   border-radius: 99px;
-  height: 6px;
-  width: 6px;
-}
-.kanban-status-dot--under-review,
-.kanban-status-dot--decision-pending {
-  background: var(--warning);
-}
-.kanban-status-dot--approved,
-.kanban-status-dot--completed {
-  background: var(--success);
-}
-.kanban-status-dot--executing {
-  background: var(--maintenance);
 }
 .kanban-column__body {
   display: grid;
-  gap: 7px;
-  padding: 7px;
+  gap: 10px;
+  margin-top: 12px;
 }
 .kanban-card {
-  background: var(--glass);
+  display: block;
   border: 1px solid var(--glass-edge);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--glass-shadow);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 10px 10px 0;
+  border-radius: 16px;
+  background: var(--mission-inset);
+  color: var(--foreground);
+  font-size: var(--font-secondary);
+  line-height: 16px;
+  padding: 12px;
+  min-width: 0;
   transition:
-    border-color 140ms ease,
-    transform 140ms ease;
+    background-color var(--motion-fast),
+    border-color var(--motion-fast);
 }
 .kanban-card:hover {
-  border-color: var(--border-strong);
-  transform: translateY(-1px);
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--chart-line) 40%, transparent);
 }
 .kanban-card--featured {
-  border-color: color-mix(in srgb, var(--warning) 52%, var(--border));
-  box-shadow: inset 0 2px var(--warning);
+  background: rgb(255 251 235 / 78%);
+  border-color: #fcd34d;
+  box-shadow: var(--shadow-sm);
 }
-.kanban-card__header {
-  align-items: center;
+.kanban-card--featured:hover {
+  background: #fffbeb;
+}
+:root[data-theme="dark"] .mission-center {
+  --mission-inset: rgb(255 255 255 / 6%);
+}
+:root[data-theme="dark"] .kanban-card--featured {
+  background: rgb(251 191 36 / 14%);
+  border-color: rgb(251 191 36 / 38%);
+}
+:root[data-theme="dark"] .kanban-card--featured:hover {
+  background: rgb(251 191 36 / 20%);
+}
+.kanban-card__header,
+.kanban-card__meta,
+.kanban-card__progress > span {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-}
-.kanban-card__header > span:first-child {
+  gap: 3px;
   color: var(--foreground-subtle);
   font-size: var(--font-metadata);
+  line-height: 15.75px;
+}
+.kanban-card__header .mono {
+  min-width: 0;
+  line-height: 15px;
+  letter-spacing: -0.04em;
+}
+.kanban-card .status-badge {
+  padding-inline: 8px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--tag) 12%, transparent);
+  border-color: color-mix(in srgb, var(--tag) 42%, transparent);
+}
+.kanban-card .status-badge--info {
+  --tag: #0ea5e9;
+}
+.kanban-card .status-badge--critical {
+  --tag: #f43f5e;
+}
+.kanban-card .status-badge--warning {
+  --tag: #f59e0b;
+}
+.kanban-card .status-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--tag);
 }
 .kanban-card__copy {
-  display: flex;
-  flex-direction: column;
-  margin-top: 10px;
+  margin-top: 6px;
 }
 .kanban-card__copy strong {
-  font-size: var(--font-secondary);
-  line-height: 1.35;
+  display: block;
+  font-weight: 700;
 }
 .kanban-card__copy span {
-  color: var(--foreground-muted);
-  display: -webkit-box;
-  font-size: var(--font-metadata);
-  line-height: 1.45;
   margin-top: 4px;
-  overflow: hidden;
+  color: var(--foreground-subtle);
+  font-size: var(--font-metadata);
+  line-height: 16.5px;
+  display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-}
-.kanban-diagnosis {
-  align-items: center;
-  background: var(--info-soft);
-  border-radius: 4px;
-  color: var(--info);
-  display: flex;
-  font-size: var(--font-metadata);
-  gap: 4px;
-  margin-top: 8px;
-  min-height: 27px;
-  padding: 5px 6px;
-}
-.kanban-diagnosis span {
-  flex: 1;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kanban-diagnosis strong {
-  font-size: var(--font-secondary);
 }
 .kanban-card__progress {
   margin-top: 10px;
 }
-.kanban-card__progress > span {
-  align-items: center;
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 5px;
+.kanban-card__progress b {
+  color: var(--foreground);
 }
-.kanban-card__progress small {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
+.kanban-card .progress-track {
+  height: 6px;
+  margin-top: 4px;
+  background: color-mix(in srgb, var(--surface-strong) 78%, transparent);
 }
-.kanban-card__progress strong {
-  font-size: var(--font-secondary);
+.kanban-card .progress-value {
+  background: var(--chart-line);
 }
 .kanban-card__meta {
-  align-items: center;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  justify-content: space-between;
   margin-top: 10px;
-  padding-bottom: 9px;
-}
-.kanban-card__meta > span:first-child {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
-.kanban-card__meta > span:first-child > span:nth-child(2) {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.kanban-card__meta small {
-  color: var(--foreground-subtle);
-  font-size: var(--font-metadata);
-}
-.kanban-card__meta strong {
-  font-size: var(--font-secondary);
-  margin-top: 1px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  gap: 2px;
+  letter-spacing: -0.04em;
+  align-items: baseline;
 }
 .kanban-card__meta > span:last-child {
-  align-items: center;
-  color: var(--foreground-subtle);
-  display: flex;
-  font-size: var(--font-metadata);
-  gap: 3px;
+  white-space: nowrap;
 }
 .kanban-card__footer {
-  align-items: center;
-  color: var(--foreground-subtle);
-  display: flex;
   font-size: var(--font-metadata);
-  justify-content: space-between;
-  min-height: 28px;
+  color: var(--foreground-subtle);
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 4px;
 }
-.kanban-card__footer span {
-  align-items: center;
-  display: flex;
-  gap: 3px;
+.kanban-card__footer svg {
+  vertical-align: middle;
+  color: var(--info);
 }
 .kanban-empty {
-  align-items: center;
-  border: 1px dashed var(--border);
-  border-radius: 5px;
-  color: var(--foreground-subtle);
   display: flex;
+  align-items: center;
   flex-direction: column;
-  font-size: var(--font-metadata);
+  padding: 48px 0;
+  font-size: var(--font-secondary);
+  color: var(--foreground-subtle);
   gap: 6px;
-  justify-content: center;
-  min-height: 90px;
+}
+.kanban-empty svg {
+  opacity: 0.4;
+}
+.mission-ledger-meta {
+  color: var(--foreground-subtle);
+  padding: 16px 4px;
+  gap: 8px 16px;
+}
+.mission-center .timeline-event__body {
+  background: var(--glass-inset);
+  border-radius: 16px;
+  padding: 14px;
+  min-width: 0;
+}
+.mission-center .timeline-event__body > div:first-child {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mission-center .timeline-event__body h3 {
+  font-size: var(--font-body);
+}
+.mission-center .timeline-event__body a:hover {
+  color: var(--primary);
+}
+.mission-center .mission-timeline {
+  padding: 12px 18px;
+  max-height: none;
+}
+.mission-center .mission-timeline-card {
+  max-height: none;
+}
+.mission-create-drawer .mission-create-form :is(select, input, textarea) {
+  border-radius: 12px;
+  background: var(--glass-inset);
+  min-width: 0;
+}
+.mission-create-drawer .detail-drawer__footer {
+  background: var(--glass-raised);
+  backdrop-filter: var(--glass-blur);
+}
+
+@container missions (max-width:1079px) {
+  .mission-kanban {
+    gap: 10px;
+  }
+  .kanban-column {
+    padding: 12px;
+  }
+  .kanban-card {
+    padding: 10px;
+  }
+  .kanban-card__header {
+    gap: 2px;
+  }
+  .kanban-card .status-badge {
+    padding-inline: 5px;
+    gap: 4px;
+  }
+  .mission-toolbar .search-field {
+    width: 174px;
+  }
+}
+@container missions (max-width: 955px) {
+  .mission-kanban {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .kanban-column {
+    padding: 16px;
+  }
+  .kanban-card {
+    padding: 12px;
+  }
+  .mission-center .page-header__row {
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .mission-center .page-header__actions {
+    margin-top: 0;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    max-width: 100%;
+  }
+  .mission-actions,
+  .mission-toolbar {
+    justify-content: flex-start;
+  }
+  .mission-summary .card {
+    padding-inline: 12px;
+  }
+  .mission-summary strong {
+    font-size: 22px;
+  }
+}
+@container missions (max-width: 737px) {
+  .mission-summary {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .mission-summary .card {
+    grid-column: span 2;
+  }
+  .mission-summary .card:nth-child(n + 4) {
+    grid-column: span 3;
+  }
+  .mission-kanban {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mission-toolbar .search-field {
+    flex: 1 1 175px;
+  }
+  .mission-toolbar {
+    width: 100%;
+  }
+  .mission-center .page-header__actions {
+    flex-direction: column-reverse;
+    align-items: flex-start;
+  }
+  .mission-center h1 {
+    font-size: 26px;
+  }
+  .mission-filters label {
+    flex: 1 1 220px;
+  }
+  .mission-filters select {
+    width: 100%;
+  }
+  .mission-detail-toggle {
+    min-height: 44px;
+  }
+}
+@container missions (max-width: 543px) {
+  .mission-actions {
+    width: 100%;
+  }
+  .mission-actions a {
+    flex: 1;
+  }
+  .mission-toolbar .search-field {
+    flex-basis: 100%;
+  }
+  .mission-toolbar {
+    justify-content: space-between;
+  }
+  .mission-summary {
+    gap: 10px;
+  }
+  .mission-summary .card {
+    grid-column: span 3;
+  }
+  .mission-summary .card:last-child {
+    grid-column: span 6;
+  }
+  .mission-kanban {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kanban-column {
+    min-height: 0;
+  }
+  .kanban-empty {
+    padding: 18px 0;
+  }
+  .mission-center .mission-timeline {
+    padding: 6px 10px;
+  }
+}
+@container missions (max-width:398px) {
+  .mission-actions a {
+    flex-basis: 100%;
+    order: -1;
+  }
+  .mission-toolbar .search-field {
+    flex: 1 1 165px;
+    order: -2;
+  }
+  .mission-toolbar .button {
+    order: -1;
+  }
+  .mission-pills button {
+    padding-inline: 7px;
+  }
+  .mission-filters .button:last-child {
+    margin-left: 0;
+  }
 }
 
 .mission-stage-bar {
@@ -956,16 +1207,6 @@
   }
 }
 @media (max-width: 1000px) {
-  .mission-summary {
-    grid-template-columns: repeat(3, 1fr);
-  }
-  .mission-summary > div:nth-child(4) {
-    border-left: 0;
-    border-top: 1px solid var(--border);
-  }
-  .mission-summary > div:nth-child(n + 4) {
-    border-top: 1px solid var(--border);
-  }
   .mission-detail-grid {
     grid-template-columns: 1fr;
   }
@@ -975,15 +1216,6 @@
   }
 }
 @media (max-width: 650px) {
-  .mission-summary {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .mission-summary > div:nth-child(odd) {
-    border-left: 0;
-  }
-  .mission-summary > div:nth-child(n + 3) {
-    border-top: 1px solid var(--border);
-  }
   .mission-stage-bar {
     padding-right: 100px;
   }

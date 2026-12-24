@@ -1,79 +1,78 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { ArrowRight, Bot, CheckCircle2, CircleDot, Clock3, Users } from "lucide-react";
+import { Bot, CheckCircle2, CircleDot, Clock3 } from "lucide-react";
 import type { LegacyColumnDef } from "@tanstack/react-table/legacy";
 import { DataTable } from "@/components/data-display/data-table";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { Avatar, Card, Progress } from "@/components/ui/primitives";
-import { agents } from "@/lib/agent-data";
 import { agentDisplayName } from "@/lib/agent-control-meta";
 import type { Mission } from "@/lib/types";
 import { localizedMissionTitle, localizedSeverityLabel } from "@/lib/ui-localization";
 import { cn } from "@/lib/utils";
 import { formatUpdatedAt, severityTone, statusLabel } from "./mission-center-support";
 
-export function MissionCard({ mission }: { mission: Mission }) {
-  const lead = agents.find((agent) => agent.id === mission.leadAgentId);
+function leadName(id: string) {
+  return agentDisplayName(id, id || "未指派");
+}
+
+export function MissionCard({
+  mission,
+  focused,
+  expanded,
+}: {
+  mission: Mission;
+  focused: boolean;
+  expanded: boolean;
+}) {
+  const updated = formatUpdatedAt(mission.updatedAt);
+  const diagnosis = [
+    mission.diagnosis,
+    mission.confidencePercent == null ? null : `${mission.confidencePercent}%`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const summary = `${mission.turbineId} · ${mission.summary}`;
   return (
     <a
-      className={cn("kanban-card", mission.id === "MISSION-2026-0823" && "kanban-card--featured")}
-      href={`/missions/${mission.id}`}
+      className={cn("kanban-card", focused && "kanban-card--featured")}
+      href={`/missions/${encodeURIComponent(mission.id)}`}
+      title={[summary, diagnosis, `更新时间 ${updated}`].filter(Boolean).join("\n")}
     >
       <div className="kanban-card__header">
         <span className="mono">{mission.id}</span>
         <StatusBadge
           value={mission.severity}
           label={localizedSeverityLabel(mission.severity)}
-          tone={severityTone(mission.severity)}
-          compact
+          tone={mission.severity === "low" ? "info" : severityTone(mission.severity)}
         />
       </div>
       <div className="kanban-card__copy">
         <strong>{localizedMissionTitle(mission.title)}</strong>
-        <span>
-          {mission.turbineId} · {mission.summary}
-        </span>
+        <span>{summary}</span>
       </div>
-      {mission.diagnosis ? (
-        <div className="kanban-diagnosis">
-          <Bot size={12} />
-          <span>{mission.diagnosis}</span>
-          {mission.confidencePercent ? <strong>{mission.confidencePercent}%</strong> : null}
-        </div>
-      ) : null}
       <div className="kanban-card__progress">
         <span>
-          <small>进度</small>
-          <strong>{mission.progressPercent}%</strong>
+          进度<b>{mission.progressPercent}%</b>
         </span>
-        <Progress
-          value={mission.progressPercent}
-          tone={mission.severity === "critical" || mission.severity === "high" ? "warning" : "info"}
-        />
+        <Progress value={mission.progressPercent} tone="info" />
       </div>
       <div className="kanban-card__meta">
-        <span>
-          <Avatar
-            label={lead ? agentDisplayName(lead.id, lead.shortName) : "AI"}
-            tone="teal"
-            size="sm"
-          />
-          <span>
-            <small>主导 Agent</small>
-            <strong>{lead ? agentDisplayName(lead.id, lead.shortName) : "未指派"}</strong>
-          </span>
-        </span>
-        <span>
-          <Users size={12} /> {mission.agentIds.length}
-        </span>
+        <span>{leadName(mission.leadAgentId)}</span>
+        <span>{mission.agentIds.length} Agent</span>
       </div>
-      <div className="kanban-card__footer">
-        <span>
-          <Clock3 size={11} /> {formatUpdatedAt(mission.updatedAt)}
-        </span>
-        <ArrowRight size={13} />
-      </div>
+      {expanded && (
+        <div className="kanban-card__footer">
+          {diagnosis && (
+            <span>
+              <Bot size={12} /> {diagnosis}
+            </span>
+          )}
+          <time dateTime={mission.updatedAt}>
+            <Clock3 size={12} /> {updated}
+          </time>
+        </div>
+      )}
     </a>
   );
 }
@@ -117,11 +116,7 @@ const missionListColumns: readonly LegacyColumnDef<Mission, unknown>[] = [
   {
     accessorKey: "leadAgentId",
     header: "主导 Agent",
-    cell: ({ row }) =>
-      (() => {
-        const agent = agents.find((candidate) => candidate.id === row.original.leadAgentId);
-        return agent ? agentDisplayName(agent.id, agent.shortName) : "未指派";
-      })(),
+    cell: ({ row }) => leadName(row.original.leadAgentId),
   },
   {
     accessorKey: "progressPercent",
@@ -150,10 +145,7 @@ const missionCsvExport = {
     { label: "风机", value: (mission: Mission) => mission.turbineId },
     {
       label: "主导 Agent",
-      value: (mission: Mission) => {
-        const agent = agents.find((item) => item.id === mission.leadAgentId);
-        return agent ? agentDisplayName(agent.id, agent.shortName) : mission.leadAgentId;
-      },
+      value: (mission: Mission) => (mission.leadAgentId ? leadName(mission.leadAgentId) : ""),
     },
     { label: "Agent 数", value: (mission: Mission) => mission.agentIds.length },
     { label: "进度", value: (mission: Mission) => mission.progressPercent },
@@ -162,16 +154,18 @@ const missionCsvExport = {
 } as const;
 
 const missionSearchText = (mission: Mission): string =>
-  `${mission.id} ${mission.title} ${mission.turbineId} ${mission.summary} ${mission.diagnosis ?? ""}`;
+  `${mission.id} ${mission.title} ${localizedMissionTitle(mission.title)} ${mission.turbineId} ${mission.summary} ${mission.diagnosis ?? ""}`;
 
 const missionRowId = (mission: Mission): string => mission.id;
 
 export function MissionList({
   items,
   filterControls,
+  focusedId,
 }: {
   readonly items: readonly Mission[];
   readonly filterControls: ReactNode;
+  readonly focusedId?: string;
 }) {
   return (
     <DataTable
@@ -180,7 +174,7 @@ export function MissionList({
           label: "打开首个所选 Mission",
           onActivate: (rows) => {
             const mission = rows[0];
-            if (mission) window.location.assign(`/missions/${mission.id}`);
+            if (mission) window.location.assign(`/missions/${encodeURIComponent(mission.id)}`);
           },
         },
       ]}
@@ -191,11 +185,13 @@ export function MissionList({
       filterControls={filterControls}
       getRowId={missionRowId}
       initialSorting={[{ id: "updatedAt", desc: true }]}
-      onRowActivate={(mission) => window.location.assign(`/missions/${mission.id}`)}
+      onRowActivate={(mission) =>
+        window.location.assign(`/missions/${encodeURIComponent(mission.id)}`)
+      }
       pageSize={6}
       searchPlaceholder="搜索 Mission、机组或故障…"
       searchTextForRow={missionSearchText}
-      selectedRowId="MISSION-2026-0823"
+      selectedRowId={focusedId}
     />
   );
 }
@@ -209,7 +205,7 @@ export function MissionTimeline({ items }: { items: readonly Mission[] }) {
     <Card className="mission-timeline-card" aria-label="Mission 更新时间线">
       <div className="mission-timeline">
         {ordered.map((mission, index) => {
-          const lead = agents.find((agent) => agent.id === mission.leadAgentId);
+          const lead = leadName(mission.leadAgentId);
           const completed = mission.status === "completed";
           const attention =
             mission.status === "under-review" || mission.status === "decision-pending";
@@ -227,19 +223,15 @@ export function MissionTimeline({ items }: { items: readonly Mission[] }) {
               <div className="timeline-event__body">
                 <div>
                   <span>
-                    <Avatar
-                      label={lead ? agentDisplayName(lead.id, lead.shortName) : "AI"}
-                      tone="teal"
-                      size="sm"
-                    />
+                    <Avatar label={lead} tone="teal" size="sm" />
                     <span>
-                      <strong>{lead ? agentDisplayName(lead.id, lead.shortName) : "未指派"}</strong>
+                      <strong>{lead}</strong>
                       <small>{statusLabel(mission.status)}</small>
                     </span>
                   </span>
                   <StatusBadge value={mission.status} label={statusLabel(mission.status)} compact />
                 </div>
-                <a href={`/missions/${mission.id}`}>
+                <a href={`/missions/${encodeURIComponent(mission.id)}`}>
                   <h3>
                     {mission.id} · {localizedMissionTitle(mission.title)}
                   </h3>
