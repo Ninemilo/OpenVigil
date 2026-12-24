@@ -1,10 +1,9 @@
 "use client";
 
 import {
-  Bot,
   Check,
   CheckCircle2,
-  ClipboardCheck,
+  GitBranch,
   Download,
   HardHat,
   PackageCheck,
@@ -13,12 +12,18 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
 import { Button, KeyValue, Progress } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import type { WorkOrder } from "@/lib/types";
 import { useAccessibleDialog } from "@/lib/use-accessible-dialog";
 import { FieldTaskEvidence } from "./field-task-evidence";
-import { WORKFLOW_WORK_ORDER_ID, statusLabels } from "./work-order-support";
+import {
+  WORKFLOW_WORK_ORDER_ID,
+  statusLabels,
+  WorkOrderStatusBadge,
+  WorkOrderPriorityBadge,
+} from "./work-order-support";
 
 export function WorkOrderDrawer({
   workOrder,
@@ -45,6 +50,7 @@ export function WorkOrderDrawer({
   canComplete: boolean;
   productionSubject: string | null;
 }) {
+  const { can } = useOpenVigilIdentity();
   const dialogRef = useAccessibleDialog<HTMLElement>(onClose);
   const completed = workOrder.tasks.filter((task) => task.completed).length;
   const productionMode = runtimeMode === "production";
@@ -63,7 +69,11 @@ export function WorkOrderDrawer({
             : (workOrder.eam?.syncStatus.replaceAll("_", " ") ?? "未启用");
   return (
     <>
-      <button className="drawer-backdrop" onClick={onClose} aria-label="关闭工单详情" />
+      <button
+        className="drawer-backdrop work-order-backdrop"
+        onClick={onClose}
+        aria-label="关闭工单详情"
+      />
       <aside
         ref={dialogRef}
         tabIndex={-1}
@@ -74,68 +84,27 @@ export function WorkOrderDrawer({
       >
         <header className="detail-drawer__header">
           <div>
-            <span className="eyebrow">工单</span>
-            <h2>{workOrder.id}</h2>
             <p>
               {workOrder.turbineId} · {workOrder.assignedTeam}
             </p>
+            <h2>{workOrder.id}</h2>
           </div>
           <Button size="icon" variant="ghost" onClick={onClose} aria-label="关闭">
             <X size={18} />
           </Button>
         </header>
         <div className="detail-drawer__status">
-          <StatusBadge
-            value={workOrder.status}
-            label={statusLabels[workOrder.status]}
-            tone={
-              workOrder.status === "completed" || workOrder.status === "closed"
-                ? "success"
-                : workOrder.status === "in-progress"
-                  ? "info"
-                  : "warning"
-            }
-          />
-          <StatusBadge
-            value={workOrder.priority}
-            label={
-              workOrder.priority === "critical"
-                ? "严重"
-                : workOrder.priority === "high"
-                  ? "高"
-                  : workOrder.priority === "medium"
-                    ? "中"
-                    : "低"
-            }
-            tone={
-              workOrder.priority === "critical"
-                ? "critical"
-                : workOrder.priority === "high"
-                  ? "warning"
-                  : "info"
-            }
-          />
+          <WorkOrderStatusBadge status={workOrder.status} />
+          <WorkOrderPriorityBadge priority={workOrder.priority} />
           <span>{new Date(workOrder.plannedStart).toLocaleDateString("zh-CN")}</span>
         </div>
         <section className="work-order-hero">
-          <span>
-            <ClipboardCheck size={22} />
-          </span>
-          <div>
-            <h3>{workOrder.issue}</h3>
-            <p>{workOrder.description}</p>
-          </div>
+          <h3>
+            <Wrench size={16} />
+            {workOrder.issue}
+          </h3>
+          <p>{workOrder.description}</p>
         </section>
-        {workOrder.createdByAgentId ? (
-          <div className="ai-generated-note">
-            <Bot size={15} />
-            <span>
-              <strong>由工单 Agent 自动生成</strong>
-              <small>来源 {workOrder.relatedMissionId} · 已通过安全审核</small>
-            </span>
-            <StatusBadge value="approved" label="AI 已验证" tone="info" compact />
-          </div>
-        ) : null}
         {productionMode && workOrder.eam ? (
           <div className="ai-generated-note" role="status">
             <PackageCheck size={15} />
@@ -164,25 +133,34 @@ export function WorkOrderDrawer({
             />
           </div>
         ) : null}
-        <section className="drawer-section">
-          <h3>计划信息</h3>
-          <div className="key-value-list">
-            <KeyValue
-              label="计划开始"
-              value={new Date(workOrder.plannedStart).toLocaleString("zh-CN")}
-            />
-            <KeyValue
-              label="完成期限"
-              value={new Date(workOrder.deadline).toLocaleString("zh-CN")}
-            />
-            <KeyValue label="预计时长" value={`${workOrder.estimatedDurationHours} 小时`} />
-            <KeyValue label="责任班组" value={workOrder.assignedTeam} />
-            <KeyValue label="关联 Mission" value={workOrder.relatedMissionId ?? "—"} mono />
-          </div>
+        <section className="work-order-plan" aria-label="计划信息">
+          <KeyValue
+            label="计划开始"
+            value={new Date(workOrder.plannedStart).toLocaleString("zh-CN")}
+          />
+          <KeyValue label="完成期限" value={new Date(workOrder.deadline).toLocaleString("zh-CN")} />
+          <KeyValue label="预计工时" value={`${workOrder.estimatedDurationHours} 小时`} />
+          <KeyValue label="责任班组" value={workOrder.assignedTeam} />
+          {workOrder.createdByAgentId ? (
+            <KeyValue label="AI 生成" value={workOrder.createdByAgentId} />
+          ) : null}
+          <KeyValue
+            label="关联 Mission"
+            value={
+              workOrder.relatedMissionId && (!productionMode || can("view.missions")) ? (
+                <a href={`/missions/${encodeURIComponent(workOrder.relatedMissionId)}`}>
+                  {workOrder.relatedMissionId}
+                </a>
+              ) : (
+                (workOrder.relatedMissionId ?? "—")
+              )
+            }
+            mono
+          />
         </section>
         <section className="drawer-section">
           <div className="drawer-section__title">
-            <h3>任务清单</h3>
+            <h3>现场任务清单</h3>
             <span className="record-count">
               {completed} / {workOrder.tasks.length}
             </span>
@@ -203,6 +181,7 @@ export function WorkOrderDrawer({
             </div>
           ) : null}
           <div className="task-checklist">
+            {workOrder.tasks.length === 0 ? <span>暂无现场任务</span> : null}
             {workOrder.tasks.map((task) => (
               <label key={task.id}>
                 <input
@@ -257,8 +236,17 @@ export function WorkOrderDrawer({
             ) : null
           ) : null}
         </section>
+        {!productionMode &&
+        isWorkflowWorkOrder &&
+        (workOrder.status === "draft" || workOrder.status === "pending-approval") ? (
+          <a className="button button--primary button--md" href="/decisions">
+            <GitBranch size={15} />
+            前往决策中心授权此工单 →
+          </a>
+        ) : null}
         <section className="drawer-section">
           <h3>安全与 PPE</h3>
+
           <div className="safety-procedure">
             <span className="safety-procedure__icon">
               <ShieldCheck size={15} />

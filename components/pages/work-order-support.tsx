@@ -1,4 +1,3 @@
-import { Bot, UserRound } from "lucide-react";
 import type { LegacyColumnDef } from "@tanstack/react-table/legacy";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import type { WorkOrder, WorkOrderPriority, WorkOrderStatus } from "@/lib/types";
@@ -74,6 +73,32 @@ export function nextOption<T extends string>(options: readonly T[], current: T):
   return options[(options.indexOf(current) + 1) % options.length] ?? options[0];
 }
 
+export function WorkOrderStatusBadge({ status }: { status: WorkOrderStatus }) {
+  return (
+    <StatusBadge
+      value={status}
+      label={statusLabels[status]}
+      tone={
+        status === "completed" || status === "closed"
+          ? "success"
+          : status === "in-progress"
+            ? "info"
+            : "warning"
+      }
+    />
+  );
+}
+
+export function WorkOrderPriorityBadge({ priority }: { priority: WorkOrderPriority }) {
+  return (
+    <StatusBadge
+      value={priority}
+      label={priorityFilterLabels[priority]}
+      tone={priority === "critical" ? "critical" : priority === "high" ? "warning" : "info"}
+    />
+  );
+}
+
 export const workOrderColumns: readonly LegacyColumnDef<WorkOrder, unknown>[] = [
   {
     accessorKey: "id",
@@ -81,15 +106,20 @@ export const workOrderColumns: readonly LegacyColumnDef<WorkOrder, unknown>[] = 
     cell: ({ row }) => <strong className="mono">{row.original.id}</strong>,
   },
   {
+    accessorKey: "relatedMissionId",
+    header: "关联 Mission",
+    cell: ({ row }) => <span className="mono">{row.original.relatedMissionId ?? "—"}</span>,
+  },
+  {
     accessorKey: "turbineId",
     header: "风机",
-    cell: ({ row }) => <span className="mono">{row.original.turbineId}</span>,
+    cell: ({ row }) => <strong>{row.original.turbineId}</strong>,
   },
   {
     accessorKey: "issue",
-    header: "问题",
+    header: "任务内容",
     cell: ({ row }) => (
-      <span className="alarm-title-cell">
+      <span className="work-order-issue">
         <strong>{row.original.issue}</strong>
         <small>{row.original.description}</small>
       </span>
@@ -99,84 +129,35 @@ export const workOrderColumns: readonly LegacyColumnDef<WorkOrder, unknown>[] = 
   {
     accessorKey: "priority",
     header: "优先级",
-    cell: ({ row }) => (
-      <StatusBadge
-        value={row.original.priority}
-        label={
-          row.original.priority === "critical"
-            ? "严重"
-            : row.original.priority === "high"
-              ? "高"
-              : row.original.priority === "medium"
-                ? "中"
-                : "低"
-        }
-        tone={
-          row.original.priority === "critical"
-            ? "critical"
-            : row.original.priority === "high"
-              ? "warning"
-              : "info"
-        }
-        compact
-      />
-    ),
+    cell: ({ row }) => <WorkOrderPriorityBadge priority={row.original.priority} />,
   },
   {
     accessorKey: "status",
     header: "状态",
-    cell: ({ row }) => (
-      <StatusBadge
-        value={row.original.status}
-        label={statusLabels[row.original.status]}
-        tone={
-          row.original.status === "completed" || row.original.status === "closed"
-            ? "success"
-            : row.original.status === "in-progress"
-              ? "info"
-              : row.original.status === "scheduled"
-                ? "maintenance"
-                : "warning"
-        }
-        compact
-      />
-    ),
+    cell: ({ row }) => <WorkOrderStatusBadge status={row.original.status} />,
   },
   {
     accessorKey: "assignedTeam",
     header: "执行班组",
-    cell: ({ row }) => (
-      <span className="team-cell">
-        <UserRound size={13} /> {row.original.assignedTeam}
-      </span>
-    ),
   },
   {
     accessorKey: "createdByAgentId",
     header: "创建方式",
-    cell: ({ row }) =>
-      row.original.createdByAgentId ? (
-        <span className="ai-status-cell">
-          <Bot size={13} /> AI Agent
-        </span>
-      ) : (
-        "人工创建"
-      ),
-  },
-  {
-    accessorKey: "relatedMissionId",
-    header: "关联 Mission",
-    cell: ({ row }) => <span className="mono">{row.original.relatedMissionId ?? "—"}</span>,
+    cell: ({ row }) => (row.original.createdByAgentId ? "AI Agent" : "人工创建"),
   },
   {
     accessorKey: "plannedStart",
-    header: "计划开始",
+    header: "计划日期",
     cell: ({ row }) => new Date(row.original.plannedStart).toLocaleDateString("zh-CN"),
   },
   {
     accessorKey: "deadline",
     header: "截止时间",
-    cell: ({ row }) => new Date(row.original.deadline).toLocaleDateString("zh-CN"),
+    cell: ({ row }) => (
+      <span title={new Date(row.original.deadline).toLocaleString("zh-CN")}>
+        截止 {new Date(row.original.deadline).toLocaleDateString("zh-CN")}
+      </span>
+    ),
   },
 ];
 
