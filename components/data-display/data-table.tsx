@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, InputHTMLAttributes, KeyboardEvent, MouseEvent, ReactNode } from "react";
 import {
   ArrowDown,
@@ -76,6 +76,9 @@ export interface DataTableProps<TData extends RowData> {
   readonly searchTextForRow?: (row: TData) => string;
   readonly searchPlaceholder?: string;
   readonly filterControls?: ReactNode;
+  readonly quickFilters?: ReactNode;
+  /** Adjacent fields that share a display cell but keep independent sorting and visibility. */
+  readonly columnPairs?: Readonly<Record<string, string>>;
   readonly bulkActions?: readonly DataTableBulkAction<TData>[];
   readonly csvExport?: DataTableCsvExport<TData>;
   readonly onSelectionChange?: (rows: readonly TData[]) => void;
@@ -83,6 +86,7 @@ export interface DataTableProps<TData extends RowData> {
 
 export interface DataTableBulkAction<TData> {
   readonly label: string;
+  readonly icon?: ReactNode;
   readonly onActivate: (rows: readonly TData[]) => void | Promise<void>;
 }
 
@@ -113,6 +117,22 @@ function downloadCsv<TData>(config: DataTableCsvExport<TData>, rows: readonly TD
   URL.revokeObjectURL(url);
 }
 
+function displayColumns<T extends { column: { id: string } }>(
+  items: readonly T[],
+  pairs?: Readonly<Record<string, string>>,
+) {
+  const groups: T[][] = [];
+  for (const item of items) {
+    const previous = groups.at(-1);
+    if (previous?.length === 1 && pairs?.[previous[0].column.id] === item.column.id) {
+      previous.push(item);
+    } else {
+      groups.push([item]);
+    }
+  }
+  return groups;
+}
+
 export function DataTable<TData extends RowData>({
   data,
   columns,
@@ -125,6 +145,8 @@ export function DataTable<TData extends RowData>({
   searchTextForRow,
   searchPlaceholder = "搜索记录…",
   filterControls,
+  quickFilters,
+  columnPairs,
   bulkActions = [],
   csvExport,
   onSelectionChange,
@@ -223,9 +245,21 @@ export function DataTable<TData extends RowData>({
     onSelectionChange?.(selectedRows);
   }, [onSelectionChange, selectedRows]);
 
+  const recordCount = (
+    <span aria-live="polite" className={styles.recordCount}>
+      {quickFilters && "显示 "}
+      {filteredData.length} 条记录
+      {(!quickFilters || selectedCount > 0) && <> · 已选择 {selectedCount} 条</>}
+    </span>
+  );
   return (
-    <div className={styles.root}>
+    <div
+      className={styles.root}
+      data-compact={quickFilters ? (selectedCount ? "selected" : "") : undefined}
+    >
       <div className={styles.toolbar}>
+        {quickFilters}
+        {quickFilters && recordCount}
         <div className={styles.toolbarPrimary}>
           {searchTextForRow ? (
             <div className={styles.searchGroup}>
@@ -253,15 +287,14 @@ export function DataTable<TData extends RowData>({
             </div>
           ) : null}
           {filterControls}
-          <span aria-live="polite">
-            {filteredData.length} 条记录 · 已选择 {selectedCount} 条
-          </span>
+          {!quickFilters && recordCount}
         </div>
         <div className={styles.toolbarActions}>
           {bulkActions.map((action) => (
             <button
               disabled={!selectedRows.length}
               key={action.label}
+              title={action.icon ? action.label : undefined}
               type="button"
               onClick={() =>
                 void Promise.resolve(action.onActivate(selectedRows)).then(() =>
@@ -269,21 +302,29 @@ export function DataTable<TData extends RowData>({
                 )
               }
             >
-              {action.label}
+              {action.icon}
+              {action.icon && !selectedCount ? (
+                <span className={styles.srOnly}>{action.label}</span>
+              ) : (
+                action.label
+              )}
             </button>
           ))}
           {csvExport ? (
             <button
               disabled={!exportRows.length}
+              title={quickFilters ? "导出 CSV" : undefined}
               type="button"
               onClick={() => downloadCsv(csvExport, exportRows)}
             >
-              <Download size={14} aria-hidden="true" /> 导出 CSV
+              <Download size={14} aria-hidden="true" />{" "}
+              {quickFilters ? <span className={styles.srOnly}>导出 CSV</span> : "导出 CSV"}
             </button>
           ) : null}
           <details className={styles.columnsMenu}>
-            <summary>
-              <Columns3 size={14} aria-hidden="true" /> 列显示
+            <summary title={quickFilters ? "列显示" : undefined}>
+              <Columns3 size={14} aria-hidden="true" />{" "}
+              {quickFilters ? <span className={styles.srOnly}>列显示</span> : "列显示"}
             </summary>
             <div className={styles.columnsPopover}>
               {table
@@ -313,12 +354,17 @@ export function DataTable<TData extends RowData>({
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
-                {headerGroup.headers.map((header) => {
-                  const sort = header.column.getIsSorted();
-                  return (
-                    <th key={header.id} style={{ width: header.getSize() }}>
-                      {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                {displayColumns(headerGroup.headers, columnPairs).map((group) => (
+                  <th
+                    key={group[0].id}
+                    data-column={group[0].column.id}
+                    style={columnPairs ? undefined : { width: group[0].getSize() }}
+                  >
+                    {group.map((header) => {
+                      const sort = header.column.getIsSorted();
+                      return header.isPlaceholder ? null : header.column.getCanSort() ? (
                         <button
+                          key={header.id}
                           className={styles.sortButton}
                           type="button"
                           onClick={header.column.getToggleSortingHandler()}
@@ -333,11 +379,13 @@ export function DataTable<TData extends RowData>({
                           )}
                         </button>
                       ) : (
-                        flexRender(header.column.columnDef.header, header.getContext())
-                      )}
-                    </th>
-                  );
-                })}
+                        <Fragment key={header.id}>
+                          {flexRender(header.column.columnDef.header, header.getContext())}
+                        </Fragment>
+                      );
+                    })}
+                  </th>
+                ))}
               </tr>
             ))}
           </thead>
@@ -353,9 +401,19 @@ export function DataTable<TData extends RowData>({
                   }}
                   onKeyDown={(event) => onRowKeyDown(event, row.original)}
                 >
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id}>
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  {displayColumns(row.getVisibleCells(), columnPairs).map((group) => (
+                    <td key={group[0].id} data-column={group[0].column.id}>
+                      {group.length === 1 ? (
+                        flexRender(group[0].column.columnDef.cell, group[0].getContext())
+                      ) : (
+                        <div data-pair="">
+                          {group.map((cell) => (
+                            <div key={cell.id}>
+                              {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </td>
                   ))}
                 </tr>

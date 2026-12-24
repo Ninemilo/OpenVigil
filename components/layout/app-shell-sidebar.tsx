@@ -15,10 +15,12 @@ import type { RuntimeHealthSnapshot } from "@/lib/query-state";
 import { cn } from "@/lib/utils";
 import { visibleNavigationFor, type RuntimeMode } from "./app-shell-navigation";
 
+const languagePreferenceKey = "openvigil-navigation-language";
 const sidebarPreferenceKey = "openvigil-sidebar-collapsed";
 const legacySidebarPreferenceKey = "windops-sidebar-collapsed";
 
 export function useShellNavigation() {
+  const [english, setEnglish] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [overlayNavigation, setOverlayNavigation] = useState(false);
@@ -43,6 +45,7 @@ export function useShellNavigation() {
       if (!overlayQuery.matches) setMobileOpen(false);
     };
     const frame = window.requestAnimationFrame(() => {
+      setEnglish(window.localStorage.getItem(languagePreferenceKey) === "en");
       setCollapsed(
         storedPreference === "true"
           ? true
@@ -69,12 +72,19 @@ export function useShellNavigation() {
     };
   }, [mobileOpen, overlayNavigation]);
 
+  function toggleLanguage() {
+    setEnglish(!english);
+    window.localStorage.setItem(languagePreferenceKey, english ? "zh" : "en");
+  }
+
   function toggleCollapsed() {
     const next = !collapsed;
     setCollapsed(next);
     window.localStorage.setItem(sidebarPreferenceKey, String(next));
   }
   return {
+    english,
+    toggleLanguage,
     collapsed,
     mobileOpen,
     overlayNavigation,
@@ -103,6 +113,7 @@ export function ShellSidebar({
   systemHealth: RuntimeHealthSnapshot;
 }) {
   const {
+    english,
     collapsed,
     mobileOpen,
     overlayNavigation,
@@ -122,27 +133,38 @@ export function ShellSidebar({
       {mobileOpen ? (
         <button
           className="mobile-backdrop"
-          aria-label="关闭导航"
+          aria-label={english ? "Close navigation" : "关闭导航"}
           onClick={() => setMobileOpen(false)}
         />
       ) : null}
       <aside
         ref={sidebarDialogRef}
         id="openvigil-primary-sidebar"
+        lang={english ? "en" : "zh-CN"}
         className={cn("sidebar", mobileOpen && "sidebar--mobile-open")}
         role={mobileOpen && overlayNavigation ? "dialog" : undefined}
         aria-modal={mobileOpen && overlayNavigation ? "true" : undefined}
-        aria-label={mobileOpen && overlayNavigation ? "主导航抽屉" : undefined}
+        aria-label={
+          mobileOpen && overlayNavigation
+            ? english
+              ? "Navigation drawer"
+              : "主导航抽屉"
+            : undefined
+        }
         aria-hidden={overlayNavigation && !mobileOpen ? "true" : undefined}
         inert={overlayNavigation && !mobileOpen ? true : undefined}
         tabIndex={mobileOpen && overlayNavigation ? -1 : undefined}
       >
         <div className="sidebar__brand">
-          <Link href="/" className="brand-lockup" aria-label="OpenVigil 首页">
+          <Link
+            href="/"
+            className="brand-lockup"
+            aria-label={english ? "OpenVigil home" : "OpenVigil 首页"}
+          >
             <BrandLogo />
             <span className="brand-copy">
               <strong>OpenVigil</strong>
-              <small>工业智能</small>
+              <small>{english ? "Industrial AI" : "工业智能"}</small>
             </span>
           </Link>
           <button
@@ -150,7 +172,15 @@ export function ShellSidebar({
             aria-expanded={!collapsed}
             className="sidebar-collapse"
             onClick={toggleCollapsed}
-            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+            aria-label={
+              english
+                ? collapsed
+                  ? "Expand sidebar"
+                  : "Collapse sidebar"
+                : collapsed
+                  ? "展开侧栏"
+                  : "收起侧栏"
+            }
           >
             {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
           </button>
@@ -159,29 +189,53 @@ export function ShellSidebar({
             variant="ghost"
             className="sidebar__mobile-close"
             onClick={() => setMobileOpen(false)}
-            aria-label="关闭导航"
+            aria-label={english ? "Close navigation" : "关闭导航"}
           >
             <X size={17} />
           </Button>
         </div>
 
-        <Link className="farm-switcher" href="/wind-farms" aria-label="选择风场">
+        <Link
+          className="farm-switcher"
+          href="/wind-farms"
+          aria-label={english ? "Select wind farm" : "选择风场"}
+        >
           <span className="farm-switcher__icon">
             <WindFarmIcon size={17} />
           </span>
           <span className="farm-switcher__copy">
-            <small>{isProduction ? "生产资产范围" : "当前风场"}</small>
-            <strong>{isProduction ? "风场目录" : "华东海上风电场"}</strong>
+            <small>
+              {isProduction
+                ? english
+                  ? "Asset scope"
+                  : "生产资产范围"
+                : english
+                  ? "Current farm"
+                  : "当前风场"}
+            </small>
+            <strong>
+              {isProduction
+                ? english
+                  ? "Farm directory"
+                  : "风场目录"
+                : english
+                  ? "East China Offshore"
+                  : "华东海上风电场"}
+            </strong>
           </span>
           {isProduction ? (
             <ChevronDown size={14} />
           ) : (
-            <small className="farm-count">{turbines.length}台</small>
+            <small className="farm-count">
+              {turbines.length}
+              {!english && "台"}
+            </small>
           )}
         </Link>
 
-        <nav className="sidebar__nav" aria-label="主导航">
+        <nav className="sidebar__nav" aria-label={english ? "Main navigation" : "主导航"}>
           {visibleNavigation.map((group) => {
+            const groupLabel = english ? group.enLabel : group.label;
             const first = group.items[0];
             const overview = first.href === "/";
             const activeGroup = group.items.some((item) =>
@@ -210,13 +264,14 @@ export function ShellSidebar({
                     onClick={() => setExpanded((prev) => ({ ...prev, [group.label]: !open }))}
                   >
                     <GroupIcon size={15} />
-                    <span>{group.label}</span>
+                    <span>{groupLabel}</span>
                     {count != null && <small>{count}</small>}
                     <ChevronDown size={14} />
                   </button>
                 )}
                 <div className="nav-group__items" hidden={!open}>
                   {group.items.map((item) => {
+                    const itemLabel = english ? item.enLabel : item.label;
                     const Icon = item.icon;
                     const href =
                       isProduction && item.href === "/turbines/WT-023" ? "/wind-farms" : item.href;
@@ -226,12 +281,12 @@ export function ShellSidebar({
                         <span
                           className="nav-item nav-item--disabled"
                           aria-disabled="true"
-                          title={`${item.label} · 下一阶段`}
+                          title={`${itemLabel} · ${english ? "Coming soon" : "下一阶段"}`}
                           key={item.label}
                         >
                           <Icon size={17} />
-                          <span>{item.label}</span>
-                          <small>即将开放</small>
+                          <span>{itemLabel}</span>
+                          <small>{english ? "Coming soon" : "即将开放"}</small>
                         </span>
                       );
                     }
@@ -240,12 +295,14 @@ export function ShellSidebar({
                         className={cn("nav-item", active && "nav-item--active")}
                         href={href}
                         key={item.label}
-                        title={collapsed ? item.label : undefined}
-                        aria-label={overview ? item.label : undefined}
+                        title={collapsed ? itemLabel : undefined}
+                        aria-label={
+                          overview || (collapsed && !overlayNavigation) ? itemLabel : undefined
+                        }
                         aria-current={active ? "page" : undefined}
                       >
                         <Icon size={17} />
-                        <span>{overview ? group.label : item.label}</span>
+                        <span>{overview ? groupLabel : itemLabel}</span>
                         {item.badge && !isProduction ? (
                           <small>
                             {item.href === "/alarms"
@@ -268,7 +325,7 @@ export function ShellSidebar({
           })}
         </nav>
 
-        <div className="sidebar__footer">
+        <div className="sidebar__footer" lang="zh-CN">
           <div className="system-health" data-health={isProduction ? systemHealth.status : "ready"}>
             <span className="system-health__icon">
               <Zap size={16} />

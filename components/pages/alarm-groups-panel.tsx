@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import { StatusBadge } from "@/components/data-display/status-badge";
@@ -318,7 +317,7 @@ export function AlarmGroupsPanel({
                   compact
                 />
                 {group.mission_id ? (
-                  <Link href={`/missions/${encodeURIComponent(group.mission_id)}`}>打开任务</Link>
+                  <a href={`/missions/${encodeURIComponent(group.mission_id)}`}>打开任务</a>
                 ) : null}
                 {group.mission_status ? (
                   <span>任务状态 {localizedStatusLabel(group.mission_status)}</span>

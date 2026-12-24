@@ -1,5 +1,6 @@
 const statusLabels: Readonly<Record<string, string>> = {
   active: "活动",
+  "action-created": "已创建处置",
   acknowledged: "已确认",
   analyzing: "分析中",
   approved: "已批准",

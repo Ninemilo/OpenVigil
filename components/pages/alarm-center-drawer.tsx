@@ -7,7 +7,9 @@ import {
   ArrowRight,
   BookOpenText,
   Bot,
+  CircleCheck,
   Check,
+  GitBranch,
   Clock3,
   FileSearch,
   History,
@@ -17,7 +19,6 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import Link from "next/link";
 import { Button, KeyValue } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { failureCases, historicalWorkOrders } from "@/lib/archive-data";
@@ -26,8 +27,9 @@ import { evidenceItems, featuredMission } from "@/lib/operations-data";
 import type { Alarm } from "@/lib/types";
 import { apiGet } from "@/lib/api-client";
 import { useAccessibleDialog } from "@/lib/use-accessible-dialog";
-import { localizedStatusLabel } from "@/lib/ui-localization";
+import { localizedStatusLabel, localizedSubsystemLabel } from "@/lib/ui-localization";
 import {
+  alarmStatusTone,
   duration,
   productionScadaEvidence,
   severityLabel,
@@ -139,7 +141,11 @@ export function AlarmDrawer({
   const productionDocuments = documentQuery.data?.documents ?? [];
   return (
     <>
-      <button className="drawer-backdrop" onClick={onClose} aria-label="关闭告警详情" />
+      <button
+        className="drawer-backdrop alarm-backdrop"
+        onClick={onClose}
+        aria-label="关闭告警详情"
+      />
       <aside
         ref={dialogRef}
         tabIndex={-1}
@@ -150,11 +156,10 @@ export function AlarmDrawer({
       >
         <header className="detail-drawer__header">
           <div>
-            <span className="eyebrow">告警详情</span>
-            <h2>{alarm.code}</h2>
             <p>
-              {alarm.turbineId} · {alarm.subsystem}
+              {alarm.turbineId} · {localizedSubsystemLabel(alarm.subsystem)}
             </p>
+            <h2>{alarm.code}</h2>
           </div>
           <Button size="icon" variant="ghost" onClick={onClose} aria-label="关闭">
             <X size={18} />
@@ -166,20 +171,19 @@ export function AlarmDrawer({
             label={severityLabel[alarm.severity]}
             tone={severityTone[alarm.severity]}
           />
-          <StatusBadge value={alarm.status} label={localizedStatusLabel(alarm.status)} />
+          <StatusBadge value={alarm.status} tone={alarmStatusTone(alarm.status)} />
           <span>持续 {duration(alarm.durationMinutes)}</span>
         </div>
         <section className="alarm-detail-hero">
-          <span className={`alarm-detail-hero__icon alarm-detail-hero__icon--${alarm.severity}`}>
-            <AlarmTriangle size={20} />
-          </span>
           <div>
-            <h3>{alarm.title}</h3>
+            <h3>
+              <AlarmTriangle size={16} />
+              {alarm.title}
+            </h3>
             <p>{alarm.description}</p>
           </div>
         </section>
-        <section className="drawer-section">
-          <h3>告警信息</h3>
+        <section className="drawer-section alarm-facts" aria-label="告警信息">
           <div className="key-value-list">
             <KeyValue
               label="触发时间"
@@ -194,17 +198,15 @@ export function AlarmDrawer({
               value={alarm.threshold === null ? "—" : `${alarm.threshold} ${alarm.unit}`}
             />
             <KeyValue label="负责人" value={alarm.assignee ?? "未指派"} />
-            <KeyValue label="AI 状态" value={alarm.aiStatus} />
+            <KeyValue label="AI 状态" value={localizedStatusLabel(alarm.aiStatus)} />
           </div>
         </section>
         <section className="drawer-section alarm-evidence-section" aria-labelledby="scada-evidence">
           <div className="drawer-section__title">
-            <h3 id="scada-evidence">
-              <Activity size={14} /> SCADA 趋势
-            </h3>
-            <Link href={`/scada?turbineId=${alarm.turbineId}`}>
+            <h3 id="scada-evidence">关联 SCADA 与频谱证据</h3>
+            <a href={`/scada?turbineId=${alarm.turbineId}`}>
               打开趋势 <ArrowRight size={12} />
-            </Link>
+            </a>
           </div>
           <div className="evidence-compact-list">
             {groupingReason ? (
@@ -224,9 +226,6 @@ export function AlarmDrawer({
               ) : productionEvidence.length ? (
                 productionEvidence.map((item) => (
                   <div key={item.id}>
-                    <span>
-                      <Activity size={14} />
-                    </span>
                     <div>
                       <strong>{item.title}</strong>
                       <small>{item.summary}</small>
@@ -240,9 +239,6 @@ export function AlarmDrawer({
             ) : scadaEvidence.length ? (
               scadaEvidence.map((item) => (
                 <div key={item.id}>
-                  <span>
-                    <Activity size={14} />
-                  </span>
                   <div>
                     <strong>{item.title}</strong>
                     <small>{item.summary}</small>
@@ -286,7 +282,7 @@ export function AlarmDrawer({
                 </p>
               ) : productionCases.length ? (
                 productionCases.map((item) => (
-                  <Link
+                  <a
                     href={
                       item.work_order_id
                         ? `/work-orders?workOrder=${item.work_order_id}`
@@ -304,7 +300,7 @@ export function AlarmDrawer({
                       </small>
                     </div>
                     <ArrowRight size={13} />
-                  </Link>
+                  </a>
                 ))
               ) : (
                 <p className="no-evidence">生产知识库暂无该 Mission 的相似案例</p>
@@ -312,7 +308,7 @@ export function AlarmDrawer({
             ) : (
               <>
                 {historicalEvidence.map((item) => (
-                  <Link href={`/knowledge?document=${item.sourceId ?? ""}`} key={item.id}>
+                  <a href={`/knowledge?document=${item.sourceId ?? ""}`} key={item.id}>
                     <span>
                       <FileSearch size={14} />
                     </span>
@@ -321,10 +317,10 @@ export function AlarmDrawer({
                       <small>{item.summary}</small>
                     </div>
                     <em>{item.value ?? "—"}</em>
-                  </Link>
+                  </a>
                 ))}
                 {similarCases.map((failureCase) => (
-                  <Link
+                  <a
                     href={`/work-orders?workOrder=${failureCase.relatedWorkOrderId}`}
                     key={failureCase.id}
                   >
@@ -339,7 +335,7 @@ export function AlarmDrawer({
                       </small>
                     </div>
                     <StatusBadge value={failureCase.severity} compact />
-                  </Link>
+                  </a>
                 ))}
               </>
             )}
@@ -354,9 +350,9 @@ export function AlarmDrawer({
             <h3 id="maintenance-evidence">
               <Wrench size={14} /> 维护记录
             </h3>
-            <Link href={`/work-orders?turbineId=${alarm.turbineId}`}>
+            <a href={`/work-orders?turbineId=${alarm.turbineId}`}>
               工单中心 <ArrowRight size={12} />
-            </Link>
+            </a>
           </div>
           <div className="evidence-compact-list evidence-compact-list--linked">
             {production ? (
@@ -368,7 +364,7 @@ export function AlarmDrawer({
                 </p>
               ) : productionWorkOrders.length ? (
                 productionWorkOrders.map((workOrder) => (
-                  <Link
+                  <a
                     href={`/work-orders?workOrder=${workOrder.work_order_id}`}
                     key={workOrder.work_order_id}
                   >
@@ -383,7 +379,7 @@ export function AlarmDrawer({
                       </small>
                     </div>
                     <StatusBadge value={workOrder.status.replaceAll("_", "-")} compact />
-                  </Link>
+                  </a>
                 ))
               ) : (
                 <p className="no-evidence">该机组暂无生产维护工单记录</p>
@@ -391,7 +387,7 @@ export function AlarmDrawer({
             ) : (
               <>
                 {maintenanceEvidence.map((item) => (
-                  <Link href={`/knowledge?document=${item.sourceId ?? ""}`} key={item.id}>
+                  <a href={`/knowledge?document=${item.sourceId ?? ""}`} key={item.id}>
                     <span>
                       <FileSearch size={14} />
                     </span>
@@ -400,10 +396,10 @@ export function AlarmDrawer({
                       <small>{item.summary}</small>
                     </div>
                     <ArrowRight size={13} />
-                  </Link>
+                  </a>
                 ))}
                 {maintenanceRecords.map((workOrder) => (
-                  <Link href={`/work-orders?workOrder=${workOrder.id}`} key={workOrder.id}>
+                  <a href={`/work-orders?workOrder=${workOrder.id}`} key={workOrder.id}>
                     <span>
                       <Wrench size={14} />
                     </span>
@@ -415,7 +411,7 @@ export function AlarmDrawer({
                       </small>
                     </div>
                     <StatusBadge value={workOrder.status} compact />
-                  </Link>
+                  </a>
                 ))}
               </>
             )}
@@ -430,9 +426,9 @@ export function AlarmDrawer({
             <h3 id="knowledge-evidence">
               <BookOpenText size={14} /> 知识库引用
             </h3>
-            <Link href={`/knowledge?turbineId=${alarm.turbineId}`}>
+            <a href={`/knowledge?turbineId=${alarm.turbineId}`}>
               知识库 <ArrowRight size={12} />
-            </Link>
+            </a>
           </div>
           <div className="evidence-compact-list evidence-compact-list--linked">
             {production ? (
@@ -444,7 +440,7 @@ export function AlarmDrawer({
                 </p>
               ) : productionDocuments.length ? (
                 productionDocuments.map((document) => (
-                  <Link
+                  <a
                     href={`/knowledge?document=${document.document_id}`}
                     key={document.document_id}
                   >
@@ -458,7 +454,7 @@ export function AlarmDrawer({
                       </small>
                     </div>
                     <ArrowRight size={13} />
-                  </Link>
+                  </a>
                 ))
               ) : (
                 <p className="no-evidence">生产知识库暂无匹配「{subsystemTerm}」的文档</p>
@@ -466,7 +462,7 @@ export function AlarmDrawer({
             ) : (
               <>
                 {knowledgeEvidence.map((item) => (
-                  <Link href={`/knowledge?document=${item.sourceId ?? ""}`} key={item.id}>
+                  <a href={`/knowledge?document=${item.sourceId ?? ""}`} key={item.id}>
                     <span>
                       <BookOpenText size={14} />
                     </span>
@@ -475,14 +471,14 @@ export function AlarmDrawer({
                       <small>{item.summary}</small>
                     </div>
                     <ArrowRight size={13} />
-                  </Link>
+                  </a>
                 ))}
                 {referencedKnowledge
                   .filter(
                     (document) => !knowledgeEvidence.some((item) => item.sourceId === document.id),
                   )
                   .map((document) => (
-                    <Link href={`/knowledge?document=${document.id}`} key={document.id}>
+                    <a href={`/knowledge?document=${document.id}`} key={document.id}>
                       <span>
                         <BookOpenText size={14} />
                       </span>
@@ -493,7 +489,7 @@ export function AlarmDrawer({
                         </small>
                       </div>
                       <ArrowRight size={13} />
-                    </Link>
+                    </a>
                   ))}
               </>
             )}
@@ -597,9 +593,9 @@ export function AlarmDrawer({
                   </div>
                 ))}
               </div>
-              <Link href={`/missions/${featuredMission.id}`}>
+              <a href={`/missions/${featuredMission.id}`}>
                 打开完整诊断 Mission <ArrowRight size={13} />
-              </Link>
+              </a>
             </div>
           ) : (
             <div className="alarm-agent-analysis__pending">
@@ -728,7 +724,7 @@ export function AlarmDrawer({
             disabled={!canAcknowledge}
             onClick={() => onAcknowledge(alarm.id)}
           >
-            <Check size={14} />{" "}
+            <CircleCheck size={14} />{" "}
             {alarm.status === "acknowledged"
               ? "已确认"
               : alarm.status === "resolved"
@@ -751,15 +747,9 @@ export function AlarmDrawer({
                   ? "指派给我"
                   : "指派值班工程师"}
           </Button>
-          {production ? (
-            <a href={missionHref} className="button button--primary button--md">
-              进入 Mission <ArrowRight size={14} />
-            </a>
-          ) : (
-            <Link href={missionHref} className="button button--primary button--md">
-              进入 Mission <ArrowRight size={14} />
-            </Link>
-          )}
+          <a href={missionHref} className="button button--primary button--md">
+            <GitBranch size={14} /> 进入 Mission <ArrowRight size={14} />
+          </a>
         </footer>
       </aside>
     </>

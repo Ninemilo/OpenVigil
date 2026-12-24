@@ -1,3 +1,4 @@
+/* finesse · component: data-table · register=product · tokens: shared glass surfaces and controls */
 .root {
   overflow: visible;
   border: 1px solid var(--glass-edge);
@@ -314,5 +315,155 @@
 
   .searchField {
     flex: 1 1 220px;
+  }
+}
+
+/* Dense lists keep the filter strip, selection state and table on a single surface. */
+.root[data-compact] {
+  padding: 20px;
+  container-type: inline-size;
+}
+.root[data-compact] .toolbar {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 0;
+  border: 0;
+  padding: 0 0 16px;
+}
+.root[data-compact] .toolbarPrimary {
+  display: contents;
+}
+.root[data-compact] .recordCount {
+  margin-left: auto;
+  order: 1;
+  white-space: nowrap;
+  color: var(--foreground-subtle);
+}
+.root[data-compact] .searchGroup {
+  flex: 1 1 170px;
+  max-width: 320px;
+  margin-left: auto;
+}
+.root[data-compact] .toolbar :is(button, summary) {
+  justify-content: center;
+}
+.root[data-compact] .toolbarPrimary > button {
+  height: 32px;
+  padding-inline: 9px;
+  font-size: var(--font-secondary);
+}
+.root[data-compact] .toolbarActions > button,
+.root[data-compact] .columnsMenu summary,
+.root[data-compact] .pagination button {
+  background: var(--glass-inset);
+  border-color: var(--glass-edge);
+  box-shadow: var(--control-glass-shadow);
+  min-height: 32px;
+  min-width: 32px;
+}
+.root[data-compact] .columnsMenu summary:hover,
+.root[data-compact] .toolbarActions > button:hover:not(:disabled),
+.root[data-compact] .pagination button:hover:not(:disabled) {
+  color: var(--info);
+  border-color: var(--info);
+}
+.root[data-compact] .table :is(th, td) {
+  padding: 0 9px;
+  white-space: nowrap;
+  border-color: color-mix(in srgb, var(--border) 76%, transparent);
+}
+.root[data-compact] .table [data-column="select"] {
+  padding-inline: 0 6px;
+}
+.root[data-compact] .table th {
+  height: 36px;
+  color: var(--foreground-subtle);
+  background: transparent;
+}
+.root[data-compact] .sortButton {
+  font-size: var(--font-secondary);
+  gap: 2px;
+  min-height: 32px;
+}
+.root[data-compact] .sortButton + .sortButton {
+  margin-left: 8px;
+}
+.root[data-compact] .sortButton svg {
+  width: 11px;
+}
+.root[data-compact] .table td:not(.empty) {
+  height: 64px;
+  line-height: 17px;
+}
+.root[data-compact] .table tbody tr:hover {
+  background: var(--glass-inset);
+}
+.root[data-compact] .pagination {
+  padding: 8px 0 0;
+  background: transparent;
+  border-radius: 0;
+}
+@container (max-width: 1060px) {
+  .root[data-compact] .recordCount {
+    order: 0;
+  }
+  .root[data-compact] .toolbarPrimary {
+    display: flex;
+    flex: 1 1 520px;
+    flex-wrap: wrap;
+  }
+  .root[data-compact] .searchGroup {
+    margin-left: 0;
+    max-width: none;
+  }
+}
+.root[data-compact="selected"] .recordCount {
+  order: 0;
+}
+.root[data-compact="selected"] .toolbarPrimary {
+  display: flex;
+  flex: 1 1 610px;
+  flex-wrap: wrap;
+}
+.root[data-compact="selected"] .searchGroup {
+  margin-left: 0;
+}
+@container (max-width: 660px) {
+  .root[data-compact] .toolbarPrimary {
+    display: contents;
+  }
+  .root[data-compact] .recordCount {
+    order: 2;
+  }
+  .root[data-compact] .toolbarPrimary > button {
+    order: 1;
+  }
+  .root[data-compact] .searchGroup {
+    flex: 1 1 100px;
+    max-width: none;
+    min-width: 100px;
+  }
+  .root[data-compact="selected"] .searchGroup {
+    flex-basis: 100%;
+  }
+  .root[data-compact="selected"] .toolbarActions {
+    width: 100%;
+  }
+  .root[data-compact] .columnsMenu {
+    margin-left: auto;
+  }
+}
+@media (max-width: 767px) {
+  .root[data-compact] {
+    padding: 14px;
+  }
+  .root[data-compact] .table input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+  }
+  .root[data-compact] .toolbarPrimary > button {
+    padding-inline: 6px;
+    gap: 4px;
   }
 }

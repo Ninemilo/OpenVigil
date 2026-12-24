@@ -347,6 +347,8 @@
   .live-context > span:nth-child(2) {
     display: none;
   }
+}
+@container (max-width: 970px) {
   .topbar__right .user-menu > span:not(.avatar),
   .topbar__right .user-menu > svg {
     display: none;
@@ -466,6 +468,31 @@ kbd {
   min-width: 20px;
   padding: 0 5px;
   text-align: center;
+}
+
+.topbar-language {
+  flex: none;
+  min-height: 34px;
+  gap: 4px;
+  padding: 0 10px;
+  color: var(--foreground);
+  font-size: var(--font-secondary);
+}
+.topbar-language svg {
+  color: var(--foreground-muted);
+}
+@container (max-width: 1320px) {
+  .topbar__right .global-search {
+    min-width: 0;
+  }
+  .topbar__right:has([data-authenticated-subject]) .global-search span {
+    display: none;
+  }
+}
+@container (max-width: 1210px) {
+  .global-search span {
+    display: none;
+  }
 }
 
 .topbar-guide {

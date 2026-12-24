@@ -11,6 +11,7 @@ import {
   CloudRain,
   CloudSnow,
   CloudSun,
+  Globe,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -137,7 +138,15 @@ export function AppShell({
     group.items.some((item) => item.href === owner),
   );
   const currentItem = currentGroup?.items.find((item) => item.href === owner);
-  const { collapsed, mobileOpen, overlayNavigation, navigationReady, setMobileOpen } = navigation;
+  const {
+    english,
+    toggleLanguage,
+    collapsed,
+    mobileOpen,
+    overlayNavigation,
+    navigationReady,
+    setMobileOpen,
+  } = navigation;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [currentTime, setCurrentTime] = useState("--:--:--");
@@ -230,7 +239,7 @@ export function AppShell({
               className="mobile-menu-button"
               disabled={!navigationReady}
               onClick={() => setMobileOpen(true)}
-              aria-label="打开导航"
+              aria-label={english ? "Open navigation" : "打开导航"}
               aria-controls="openvigil-primary-sidebar"
               aria-expanded={mobileOpen}
             >
@@ -241,7 +250,15 @@ export function AppShell({
               variant="ghost"
               className="topbar-collapse"
               disabled={!navigationReady}
-              aria-label={collapsed ? "展开主导航" : "折叠主导航"}
+              aria-label={
+                english
+                  ? collapsed
+                    ? "Expand navigation"
+                    : "Collapse navigation"
+                  : collapsed
+                    ? "展开主导航"
+                    : "折叠主导航"
+              }
               aria-expanded={!collapsed}
               aria-controls="openvigil-primary-sidebar"
               onClick={navigation.toggleCollapsed}
@@ -301,8 +318,9 @@ export function AppShell({
               )}
             </div>
             {currentGroup && currentItem && (
-              <span className="topbar-path">
-                {currentGroup.label} <span>/</span> <strong>{currentItem.label}</strong>
+              <span className="topbar-path" lang={english ? "en" : "zh-CN"}>
+                {english ? currentGroup.enLabel : currentGroup.label} <span>/</span>{" "}
+                <strong>{english ? currentItem.enLabel : currentItem.label}</strong>
               </span>
             )}
           </div>
@@ -356,6 +374,21 @@ export function AppShell({
               <kbd>Ctrl K</kbd>
             </button>
             <ThemeControl />
+            <button
+              type="button"
+              className="button button--ghost topbar-language"
+              disabled={!navigationReady}
+              onClick={toggleLanguage}
+              title="中英文切换"
+              aria-label={
+                english
+                  ? "切换导航语言为中文 · Switch to Chinese"
+                  : "切换导航语言为英文 · Switch to English"
+              }
+            >
+              <Globe size={14} strokeWidth={1.8} aria-hidden="true" />
+              <span>{english ? "EN" : "中"}</span>
+            </button>
             <GuideLink
               className="topbar-guide"
               href="/guide"

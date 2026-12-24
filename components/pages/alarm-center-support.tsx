@@ -1,16 +1,14 @@
-import { Bot } from "lucide-react";
 import type { LegacyColumnDef } from "@tanstack/react-table/legacy";
 import { StatusBadge, type StatusTone } from "@/components/data-display/status-badge";
 import type { Alarm, AlarmSeverity } from "@/lib/types";
-import { cn } from "@/lib/utils";
 import { localizedStatusLabel, localizedSubsystemLabel } from "@/lib/ui-localization";
 
 export const severityTone: Record<AlarmSeverity, StatusTone> = {
   critical: "critical",
   major: "warning",
-  minor: "maintenance",
-  warning: "warning",
-  info: "info",
+  minor: "neutral",
+  warning: "info",
+  info: "neutral",
 };
 export const productionAlarmEventTypes = [
   "alarm.opened",
@@ -36,6 +34,9 @@ export const severityLabel: Record<AlarmSeverity, string> = {
   info: "信息",
 };
 
+export const alarmStatusTone = (status: Alarm["status"]): StatusTone =>
+  status === "acknowledged" || status === "resolved" ? "success" : "neutral";
+
 export const alarmColumns: readonly LegacyColumnDef<Alarm, unknown>[] = [
   {
     accessorKey: "severity",
@@ -52,7 +53,7 @@ export const alarmColumns: readonly LegacyColumnDef<Alarm, unknown>[] = [
   {
     accessorKey: "turbineId",
     header: "风机",
-    cell: ({ row }) => <strong className="mono">{row.original.turbineId}</strong>,
+    cell: ({ row }) => <strong>{row.original.turbineId}</strong>,
   },
   {
     accessorKey: "subsystem",
@@ -62,18 +63,17 @@ export const alarmColumns: readonly LegacyColumnDef<Alarm, unknown>[] = [
   {
     accessorKey: "code",
     header: "告警代码",
-    cell: ({ row }) => <span className="mono">{row.original.code}</span>,
+    cell: ({ row }) => <span className="mono alarm-code">{row.original.code}</span>,
   },
   {
     accessorKey: "title",
-    header: "告警",
+    header: "告警描述",
     cell: ({ row }) => (
       <span className="alarm-title-cell">
         <strong>{row.original.title}</strong>
         <small>{row.original.description}</small>
       </span>
     ),
-    size: 300,
   },
   {
     accessorKey: "triggeredAt",
@@ -90,25 +90,35 @@ export const alarmColumns: readonly LegacyColumnDef<Alarm, unknown>[] = [
   {
     accessorKey: "durationMinutes",
     header: "持续时间",
-    cell: ({ row }) => duration(row.original.durationMinutes),
+    cell: ({ row }) => <small>{duration(row.original.durationMinutes)}</small>,
   },
   {
     accessorKey: "status",
     header: "状态",
-    cell: ({ row }) => <StatusBadge value={row.original.status} compact />,
+    cell: ({ row }) => (
+      <StatusBadge
+        value={row.original.status}
+        tone={alarmStatusTone(row.original.status)}
+        compact
+      />
+    ),
   },
   {
     accessorKey: "aiStatus",
     header: "AI 状态",
     cell: ({ row }) => (
-      <span
-        className={cn(
-          "ai-status-cell",
-          row.original.aiStatus === "analyzing" && "ai-status-cell--working",
-        )}
-      >
-        <Bot size={13} /> {localizedStatusLabel(row.original.aiStatus)}
-      </span>
+      <StatusBadge
+        value={row.original.aiStatus}
+        tone={
+          row.original.aiStatus === "not-required"
+            ? "neutral"
+            : row.original.aiStatus === "queued" || row.original.aiStatus === "analyzing"
+              ? "warning"
+              : "info"
+        }
+        pulse={row.original.aiStatus === "analyzing"}
+        compact
+      />
     ),
   },
   {

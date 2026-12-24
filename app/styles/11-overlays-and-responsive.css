@@ -314,6 +314,11 @@
   .global-search {
     width: 44px;
   }
+  .topbar-language {
+    width: 44px;
+    gap: 3px;
+    padding: 0;
+  }
   .topbar-guide {
     min-width: 44px;
     min-height: 44px;
@@ -389,7 +394,7 @@
     min-height: 44px;
   }
 }
-@media (max-width: 460px) {
+@media (max-width: 510px) {
   .live-context > :not(:first-child) {
     display: none;
   }
@@ -425,20 +430,22 @@
   }
 }
 
-@media (max-width: 395px) {
+@media (max-width: 439px) {
+  .topbar__left,
   .topbar {
     gap: 0;
-    justify-content: space-between;
+  }
+  .topbar__right {
+    gap: clamp(0px, 15vw - 58.5px, 4px);
   }
   .live-context {
-    padding: 0 6px;
+    padding: 0 3px;
   }
-  .topbar__left,
+}
+@media (max-width: 388px) {
   .topbar__right {
     gap: 2px;
   }
-}
-@media (max-width: 360px) {
   .topbar {
     border-radius: 22px;
     padding-inline: 8px;

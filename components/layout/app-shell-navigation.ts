@@ -28,6 +28,7 @@ import type { OpenVigilCapability } from "@/lib/identity-session";
 
 type NavigationItem = {
   label: string;
+  enLabel: string;
   href: string;
   icon: LucideIcon;
   badge?: string;
@@ -39,6 +40,7 @@ export type RuntimeMode = "demo" | "production";
 
 type NavigationGroup = {
   label: string;
+  enLabel: string;
   items: NavigationItem[];
 };
 
@@ -51,9 +53,11 @@ export const visibleAlarmCount = alarms.filter(
 export const navigation: NavigationGroup[] = [
   {
     label: "概览",
+    enLabel: "Overview",
     items: [
       {
         label: "运营指挥中心",
+        enLabel: "Dashboard",
         href: "/",
         icon: LayoutDashboard,
         capability: "view.dashboard",
@@ -62,24 +66,52 @@ export const navigation: NavigationGroup[] = [
   },
   {
     label: "资产与监测",
+    enLabel: "Assets",
     items: [
-      { label: "风场", href: "/wind-farms", icon: WindFarmIcon, capability: "view.assets" },
+      {
+        label: "风场",
+        enLabel: "Wind Farm",
+        href: "/wind-farms",
+        icon: WindFarmIcon,
+        capability: "view.assets",
+      },
       {
         label: "风机",
+        enLabel: "Turbine Detail",
         href: "/turbines/WT-023",
         icon: WindTurbineIcon,
         capability: "view.assets",
       },
-      { label: "实时监测", href: "/scada", icon: Activity, capability: "view.telemetry" },
-      { label: "设备健康", href: "/health", icon: HeartPulse, capability: "view.assets" },
-      { label: "混塔结构", href: "/structural", icon: GitBranch, capability: "view.assets" },
+      {
+        label: "实时监测",
+        enLabel: "SCADA Live",
+        href: "/scada",
+        icon: Activity,
+        capability: "view.telemetry",
+      },
+      {
+        label: "设备健康",
+        enLabel: "Health Matrix",
+        href: "/health",
+        icon: HeartPulse,
+        capability: "view.assets",
+      },
+      {
+        label: "混塔结构",
+        enLabel: "Hybrid Tower",
+        href: "/structural",
+        icon: GitBranch,
+        capability: "view.assets",
+      },
     ],
   },
   {
     label: "智能运维",
+    enLabel: "Smart O&M",
     items: [
       {
         label: "告警中心",
+        enLabel: "Alarms",
         href: "/alarms",
         icon: AlarmTriangle,
         badge: String(visibleAlarmCount),
@@ -87,12 +119,14 @@ export const navigation: NavigationGroup[] = [
       },
       {
         label: "智能诊断",
+        enLabel: "Diagnosis",
         href: "/diagnosis",
         icon: BrainCircuit,
         capability: "view.missions",
       },
       {
         label: "预测性维护",
+        enLabel: "Predictive",
         href: "/predictive-maintenance",
         icon: CircleGauge,
         capability: "view.models",
@@ -101,9 +135,11 @@ export const navigation: NavigationGroup[] = [
   },
   {
     label: "AI 运营",
+    enLabel: "AI Ops",
     items: [
       {
         label: "Agent 控制中心",
+        enLabel: "Agents",
         href: "/agents",
         icon: Bot,
         badge: String(activeAgentCount),
@@ -111,6 +147,7 @@ export const navigation: NavigationGroup[] = [
       },
       {
         label: "Mission 中心",
+        enLabel: "Missions",
         href: "/missions",
         icon: GitBranch,
         badge: String(windFarm.activeMissionCount),
@@ -118,6 +155,7 @@ export const navigation: NavigationGroup[] = [
       },
       {
         label: "决策中心",
+        enLabel: "Decisions",
         href: "/decisions",
         icon: ShieldCheck,
         badge: "2",
@@ -127,21 +165,25 @@ export const navigation: NavigationGroup[] = [
   },
   {
     label: "运维执行",
+    enLabel: "Execution",
     items: [
       {
         label: "工单中心",
+        enLabel: "Work Orders",
         href: "/work-orders",
         icon: ClipboardCheck,
         capability: "view.work_orders",
       },
       {
         label: "维护计划",
+        enLabel: "Schedule",
         href: "/maintenance",
         icon: Wrench,
         capability: "view.work_orders",
       },
       {
         label: "运维资源",
+        enLabel: "Resources",
         href: "/resources",
         icon: PackageSearch,
         capability: "view.resources",
@@ -150,24 +192,63 @@ export const navigation: NavigationGroup[] = [
   },
   {
     label: "知识与数据",
+    enLabel: "Knowledge & Data",
     items: [
-      { label: "知识库", href: "/knowledge", icon: Library, capability: "view.knowledge" },
-      { label: "数字孪生", href: "/digital-twin", icon: Monitor, capability: "view.assets" },
+      {
+        label: "知识库",
+        enLabel: "Knowledge Base",
+        href: "/knowledge",
+        icon: Library,
+        capability: "view.knowledge",
+      },
+      {
+        label: "数字孪生",
+        enLabel: "Digital Twin",
+        href: "/digital-twin",
+        icon: Monitor,
+        capability: "view.assets",
+      },
       {
         label: "故障知识图谱",
+        enLabel: "Fault Graph",
         href: "/knowledge-graph",
         icon: Boxes,
         capability: "view.knowledge",
       },
-      { label: "数据中心", href: "/data", icon: Database, capability: "view.platform" },
-      { label: "运维报告", href: "/reports", icon: FileBarChart, capability: "view.reports" },
+      {
+        label: "数据中心",
+        enLabel: "Data Center",
+        href: "/data",
+        icon: Database,
+        capability: "view.platform",
+      },
+      {
+        label: "运维报告",
+        enLabel: "Reports",
+        href: "/reports",
+        icon: FileBarChart,
+        capability: "view.reports",
+      },
     ],
   },
   {
     label: "系统",
+    enLabel: "System",
     items: [
-      { label: "模型管理", href: "/models", icon: Archive, capability: "view.models" },
-      { label: "系统设置", href: "/settings", icon: Settings2, capability: "view.platform" },
+      {
+        label: "模型管理",
+        enLabel: "Models",
+        href: "/models",
+        icon: Archive,
+        capability: "view.models",
+      },
+      {
+        label: "系统设置",
+        enLabel: "Settings",
+        href: "/settings",
+        icon: Settings2,
+        capability: "view.platform",
+      },
     ],
   },
 ];
