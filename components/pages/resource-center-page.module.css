@@ -1,0 +1,573 @@
+/* finesse · register=product · A=aurora-sky-yellow · B=700/500 · C=resource-ledger
+ * D=CSS-state · E=liquid-glass · SOUL=6 SPECTACLE=2 DENSITY=7 */
+.page {
+  container: resources / inline-size;
+  --control-bg: rgb(255 255 255 / 75%);
+  --tab-active: rgb(255 255 255 / 98%);
+  --tab-track: rgb(226 232 240 / 50%);
+  --icon-bg: rgb(14 165 233 / 12%);
+  --icon-color: #0284c7;
+  font-size: var(--font-secondary);
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+:global([data-theme="dark"]) .page {
+  --control-bg: rgb(255 255 255 / 8%);
+  --tab-active: rgb(255 255 255 / 16%);
+  --tab-track: rgb(255 255 255 / 6%);
+  --icon-color: #7dd3fc;
+  --icon-bg: rgb(14 165 233 / 20%);
+}
+.page :is(h2, p) {
+  margin: 0;
+}
+.page small {
+  font-size: var(--font-metadata);
+  line-height: 16.5px;
+}
+.page :global(.breadcrumb) {
+  margin-bottom: 6px;
+  line-height: 16px;
+}
+.page :global(.breadcrumb) svg {
+  display: none;
+}
+.page :global(.breadcrumb) > span + span::before {
+  content: "/";
+  margin-inline: 6px;
+}
+.page :global(.page-header__copy) h1 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 700;
+}
+.page :global(.page-header__copy) > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 6px;
+  font-size: var(--font-secondary);
+  color: var(--foreground-subtle);
+}
+.page time {
+  display: inline-block;
+  margin-inline-start: 4px;
+}
+.page :global(.page-header__actions) a {
+  padding-inline: 16px;
+  font-weight: 600;
+  gap: 4px;
+}
+.page :global(.status-badge) {
+  --pill: var(--badge-color);
+  padding-inline: 10px;
+  gap: 6px;
+  line-height: 19px;
+  font-weight: 550;
+  background: color-mix(in srgb, var(--pill) 12%, transparent);
+  border-color: color-mix(in srgb, var(--pill) 40%, transparent);
+}
+.page :global(.status-badge--success) {
+  --pill: #10b981;
+}
+.page :global(.status-badge--warning) {
+  --pill: #f59e0b;
+}
+.page :global(.status-badge--critical) {
+  --pill: #f43f5e;
+}
+.page :global(.status-dot) {
+  width: 6px;
+  height: 6px;
+  background: var(--pill);
+}
+.metrics,
+.featured,
+.governance,
+.error {
+  margin-bottom: 20px;
+}
+.metrics,
+.governance {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+.metrics article,
+.error,
+.cards header,
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.metrics article,
+.ledger,
+.governance > div {
+  padding: 20px;
+  min-width: 0;
+}
+.metrics article > div {
+  color: var(--foreground-subtle);
+}
+.metrics strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 30px;
+  line-height: 36px;
+  color: var(--foreground);
+  font-weight: 700;
+}
+.metrics small {
+  display: block;
+  margin-top: 2px;
+}
+.metrics svg {
+  flex: none;
+  box-sizing: content-box;
+  padding: 10px;
+  border-radius: 16px;
+  background: var(--icon-bg);
+  color: var(--icon-color);
+}
+.featured,
+.planActions,
+.controls,
+.search,
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.featured {
+  padding: 16px;
+}
+.turbine {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 12px;
+  color: rgb(255 255 255 / 98%);
+  background: #0f172a;
+  font-weight: 700;
+}
+:global([data-theme="dark"]) .turbine {
+  background: #075985;
+}
+.planCopy {
+  flex: 1;
+}
+.planCopy h2 {
+  font-size: var(--font-secondary);
+  line-height: 16px;
+  font-weight: 700;
+}
+.planCopy p {
+  font-size: var(--font-metadata);
+  line-height: 16.5px;
+  color: var(--foreground-muted);
+}
+.readiness {
+  text-align: right;
+  color: var(--foreground-subtle);
+}
+.readiness strong {
+  display: block;
+  color: var(--success);
+  font-size: 18px;
+  line-height: 28px;
+}
+.readiness small {
+  display: block;
+  line-height: 15px;
+}
+.planActions {
+  gap: 8px;
+}
+.planActions :global(.button) {
+  padding-inline: 14px;
+  min-height: 32px;
+}
+.planActions :global(.button--secondary) {
+  background: var(--control-bg);
+}
+.toolbar {
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.tabs {
+  border-radius: 99px;
+  border: 1px solid var(--glass-edge);
+  background: var(--tab-track);
+  padding: 4px;
+  gap: 4px;
+}
+.tabs button {
+  border-radius: 99px;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  color: var(--foreground-muted);
+  padding: 4px 14px;
+  border: 0;
+  font: inherit;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tabs button::before {
+  display: none;
+}
+.tabs button:hover {
+  background: var(--glass-inset);
+}
+.tabs button[aria-selected="true"] {
+  background: var(--tab-active);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+.controls {
+  margin-left: auto;
+  gap: 8px;
+  color: var(--foreground-subtle);
+}
+.controls > span {
+  font-size: var(--font-metadata);
+}
+.controls button {
+  min-width: 32px;
+  min-height: 32px;
+  padding-inline: 0;
+  background: var(--control-bg);
+}
+.search,
+.governance :is(input, select) {
+  min-width: 0;
+  border: 1px solid var(--glass-edge);
+  border-radius: 99px;
+  background: var(--control-bg);
+  color: var(--foreground);
+  font: inherit;
+}
+.search {
+  width: 220px;
+  height: 30px;
+  padding-inline: 14px;
+  gap: 8px;
+}
+.search svg {
+  flex: none;
+  color: var(--foreground-subtle);
+}
+.search input {
+  width: 100%;
+  min-width: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  outline: 0;
+  padding: 0;
+}
+.search input::placeholder {
+  color: var(--foreground-subtle);
+}
+.search:focus-within,
+.governance :is(input, select):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.cards article {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--glass-edge);
+  background: var(--glass-inset);
+  border-radius: 16px;
+}
+.cards p,
+.cards small {
+  color: var(--foreground-subtle);
+}
+.cards a,
+.inventory a {
+  color: var(--info);
+  font-family: var(--font-geist-mono, Consolas), monospace;
+  font-size: var(--font-secondary);
+  width: fit-content;
+}
+.cards a:hover,
+.inventory a:hover {
+  text-decoration: underline;
+}
+.inventory {
+  --primary-soft: rgb(14 165 233 / 10%);
+}
+.ledger .inventory > [data-compact] {
+  border: 0;
+  box-shadow: none;
+  background: none;
+  backdrop-filter: none;
+  padding: 0;
+}
+.inventory [data-compact] table {
+  min-width: 685px;
+}
+.inventory [data-compact] table :is(th, td)[data-column] {
+  padding-inline: 10px;
+  text-transform: none;
+}
+.inventory [data-compact] table :is(th, td)[data-column="select"] {
+  padding-inline: 0 3px;
+  max-width: 24px;
+}
+.inventory [data-compact] table :is(th, td)[data-column="workOrders"] {
+  padding-right: 0;
+  text-align: right;
+}
+.inventory [data-compact] table th[data-column] {
+  height: 37px;
+}
+.ledger .inventory [data-compact] table td[data-column] {
+  height: 60px;
+  line-height: 16px;
+  font-size: var(--font-body);
+}
+.inventory
+  [data-compact]
+  table
+  td:is([data-column="part"], [data-column="warehouse"], [data-column="workOrders"]) {
+  white-space: normal;
+}
+.inventory td[data-column="part"] {
+  min-width: 164px;
+}
+.inventory td[data-column="warehouse"] {
+  min-width: 125px;
+}
+.inventory td[data-column="workOrders"] {
+  min-width: 132px;
+}
+.inventory td[data-column="workOrders"] a {
+  display: block;
+  margin-left: auto;
+}
+.inventory td strong {
+  font-size: var(--font-secondary);
+  color: var(--foreground);
+  font-weight: 700;
+}
+.inventory td small {
+  display: block;
+  color: var(--foreground-subtle);
+  font-family: var(--font-geist-mono, Consolas), monospace;
+}
+.inventory :global(.status-badge) {
+  line-height: 17px;
+}
+.governance {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.governance > div {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.governance > [role="status"] {
+  grid-column: 1/-1;
+}
+.governance :global(.card-header) {
+  padding: 0;
+}
+.governance label {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+}
+.governance :is(input, select) {
+  height: 36px;
+  padding-inline: 12px;
+}
+.governance option {
+  background: var(--surface);
+}
+.governance button {
+  justify-self: end;
+}
+.governance [role="alert"],
+.error {
+  color: var(--critical);
+}
+.error {
+  padding: 14px 20px;
+}
+
+@container resources (max-width:960px) {
+  .metrics article {
+    padding-inline: 14px;
+    gap: 8px;
+  }
+  .metrics strong {
+    font-size: 26px;
+  }
+  .metrics svg {
+    padding: 8px;
+  }
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ledger .inventory [data-compact] table :is(th, td)[data-column] {
+    padding-inline: 5px;
+  }
+}
+@container resources (max-width:810px) {
+  .page :global(.page-header__row) {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .featured {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .turbine {
+    justify-self: start;
+  }
+  .readiness {
+    text-align: left;
+  }
+  .planActions {
+    justify-self: end;
+  }
+  .ledger {
+    padding: 14px;
+  }
+  .controls {
+    width: 100%;
+  }
+  .search {
+    flex: 1;
+  }
+  .governance {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container resources (max-width:610px) {
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .metrics article {
+    padding: 12px;
+    position: relative;
+  }
+  .metrics svg {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    padding: 6px;
+    width: 16px;
+    height: 16px;
+  }
+  .metrics strong {
+    font-size: 24px;
+    line-height: 32px;
+  }
+  .metrics small {
+    text-wrap: balance;
+  }
+}
+@container resources (max-width:459px) {
+  .tabs {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    border-radius: 21px;
+  }
+  .tabs button {
+    grid-column: span 2;
+    padding-inline: 0;
+  }
+  .tabs button:nth-last-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .featured {
+    padding: 14px;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .planCopy {
+    grid-column: 1/-1;
+  }
+  .readiness {
+    grid-area: 1/2;
+    text-align: right;
+  }
+  .planActions {
+    grid-column: 1/-1;
+    justify-self: stretch;
+  }
+  .planActions > * {
+    flex: 1;
+  }
+  .controls {
+    flex-wrap: wrap;
+  }
+  .search {
+    padding-inline: 10px;
+  }
+  .metrics {
+    gap: 8px;
+  }
+  .metrics article {
+    padding: 10px;
+  }
+  .metrics svg {
+    top: 7px;
+    right: 6px;
+    padding: 5px;
+  }
+}
+@container resources (max-width:340px) {
+  .metrics svg {
+    padding: 3px;
+    right: 4px;
+  }
+  .planActions :global(.button) {
+    padding-inline: 6px;
+  }
+  .controls > span {
+    max-width: 80px;
+  }
+}
+@media (max-width: 767px) {
+  .tabs button,
+  .controls button,
+  .search,
+  .governance :is(select, input),
+  .cards a,
+  .inventory td a,
+  .planActions :global(.button) {
+    min-height: 44px;
+  }
+  .controls button {
+    min-width: 44px;
+  }
+  .cards a,
+  .inventory td[data-column="workOrders"] a {
+    display: flex;
+    align-items: center;
+  }
+}

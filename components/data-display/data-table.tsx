@@ -77,6 +77,7 @@ export interface DataTableProps<TData extends RowData> {
   readonly searchPlaceholder?: string;
   readonly filterControls?: ReactNode;
   readonly quickFilters?: ReactNode;
+  readonly toolbarPosition?: "top" | "bottom";
   /** Adjacent fields that share a display cell but keep independent sorting and visibility. */
   readonly columnPairs?: Readonly<Record<string, string>>;
   readonly bulkActions?: readonly DataTableBulkAction<TData>[];
@@ -146,6 +147,7 @@ export function DataTable<TData extends RowData>({
   searchPlaceholder = "搜索记录…",
   filterControls,
   quickFilters,
+  toolbarPosition = "top",
   columnPairs,
   bulkActions = [],
   csvExport,
@@ -252,103 +254,104 @@ export function DataTable<TData extends RowData>({
       {(!quickFilters || selectedCount > 0) && <> · 已选择 {selectedCount} 条</>}
     </span>
   );
+  const toolbar = (
+    <div className={styles.toolbar}>
+      {quickFilters}
+      {quickFilters && recordCount}
+      <div className={styles.toolbarPrimary}>
+        {searchTextForRow ? (
+          <div className={styles.searchGroup}>
+            <label className={styles.searchField}>
+              <Search size={14} aria-hidden="true" />
+              <span className={styles.srOnly}>搜索表格</span>
+              <input
+                aria-label="搜索表格"
+                placeholder={searchPlaceholder}
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            {query ? (
+              <button
+                className={styles.clearSearch}
+                type="button"
+                aria-label="清除表格搜索"
+                onClick={() => setQuery("")}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {filterControls}
+        {!quickFilters && recordCount}
+      </div>
+      <div className={styles.toolbarActions}>
+        {bulkActions.map((action) => (
+          <button
+            disabled={!selectedRows.length}
+            key={action.label}
+            title={action.icon ? action.label : undefined}
+            type="button"
+            onClick={() =>
+              void Promise.resolve(action.onActivate(selectedRows)).then(() => setRowSelection({}))
+            }
+          >
+            {action.icon}
+            {action.icon && !selectedCount ? (
+              <span className={styles.srOnly}>{action.label}</span>
+            ) : (
+              action.label
+            )}
+          </button>
+        ))}
+        {csvExport ? (
+          <button
+            disabled={!exportRows.length}
+            title={quickFilters ? "导出 CSV" : undefined}
+            type="button"
+            onClick={() => downloadCsv(csvExport, exportRows)}
+          >
+            <Download size={14} aria-hidden="true" />{" "}
+            {quickFilters ? <span className={styles.srOnly}>导出 CSV</span> : "导出 CSV"}
+          </button>
+        ) : null}
+        <details className={styles.columnsMenu}>
+          <summary title={quickFilters ? "列显示" : undefined}>
+            <Columns3 size={14} aria-hidden="true" />{" "}
+            {quickFilters ? <span className={styles.srOnly}>列显示</span> : "列显示"}
+          </summary>
+          <div className={styles.columnsPopover}>
+            {table
+              .getAllLeafColumns()
+              .filter((column) => column.getCanHide())
+              .map((column) => (
+                <label key={column.id}>
+                  <input
+                    checked={column.getIsVisible()}
+                    type="checkbox"
+                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                      column.toggleVisibility(event.target.checked)
+                    }
+                  />
+                  {typeof column.columnDef.header === "string"
+                    ? column.columnDef.header
+                    : column.id}
+                </label>
+              ))}
+          </div>
+        </details>
+      </div>
+    </div>
+  );
   return (
     <div
       className={styles.root}
+      data-toolbar-position={toolbarPosition}
       data-compact={quickFilters ? (selectedCount ? "selected" : "") : undefined}
     >
-      <div className={styles.toolbar}>
-        {quickFilters}
-        {quickFilters && recordCount}
-        <div className={styles.toolbarPrimary}>
-          {searchTextForRow ? (
-            <div className={styles.searchGroup}>
-              <label className={styles.searchField}>
-                <Search size={14} aria-hidden="true" />
-                <span className={styles.srOnly}>搜索表格</span>
-                <input
-                  aria-label="搜索表格"
-                  placeholder={searchPlaceholder}
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-              </label>
-              {query ? (
-                <button
-                  className={styles.clearSearch}
-                  type="button"
-                  aria-label="清除表格搜索"
-                  onClick={() => setQuery("")}
-                >
-                  <X size={14} aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {filterControls}
-          {!quickFilters && recordCount}
-        </div>
-        <div className={styles.toolbarActions}>
-          {bulkActions.map((action) => (
-            <button
-              disabled={!selectedRows.length}
-              key={action.label}
-              title={action.icon ? action.label : undefined}
-              type="button"
-              onClick={() =>
-                void Promise.resolve(action.onActivate(selectedRows)).then(() =>
-                  setRowSelection({}),
-                )
-              }
-            >
-              {action.icon}
-              {action.icon && !selectedCount ? (
-                <span className={styles.srOnly}>{action.label}</span>
-              ) : (
-                action.label
-              )}
-            </button>
-          ))}
-          {csvExport ? (
-            <button
-              disabled={!exportRows.length}
-              title={quickFilters ? "导出 CSV" : undefined}
-              type="button"
-              onClick={() => downloadCsv(csvExport, exportRows)}
-            >
-              <Download size={14} aria-hidden="true" />{" "}
-              {quickFilters ? <span className={styles.srOnly}>导出 CSV</span> : "导出 CSV"}
-            </button>
-          ) : null}
-          <details className={styles.columnsMenu}>
-            <summary title={quickFilters ? "列显示" : undefined}>
-              <Columns3 size={14} aria-hidden="true" />{" "}
-              {quickFilters ? <span className={styles.srOnly}>列显示</span> : "列显示"}
-            </summary>
-            <div className={styles.columnsPopover}>
-              {table
-                .getAllLeafColumns()
-                .filter((column) => column.getCanHide())
-                .map((column) => (
-                  <label key={column.id}>
-                    <input
-                      checked={column.getIsVisible()}
-                      type="checkbox"
-                      onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                        column.toggleVisibility(event.target.checked)
-                      }
-                    />
-                    {typeof column.columnDef.header === "string"
-                      ? column.columnDef.header
-                      : column.id}
-                  </label>
-                ))}
-            </div>
-          </details>
-        </div>
-      </div>
-
+      {toolbarPosition === "top" && toolbar}
       <div className={styles.scroller}>
         <table className={styles.table}>
           <thead>
@@ -429,6 +432,7 @@ export function DataTable<TData extends RowData>({
         </table>
       </div>
 
+      {toolbarPosition === "bottom" && toolbar}
       <div className={styles.pagination}>
         <span>
           第 {pageIndex + 1} / {pageCount} 页

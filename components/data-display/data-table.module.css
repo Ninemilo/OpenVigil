@@ -467,3 +467,55 @@
     gap: 4px;
   }
 }
+
+/* Keep the optional lower toolbar next to the pager, following the rows in focus order. */
+.root[data-toolbar-position="bottom"] {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+}
+.root[data-toolbar-position="bottom"] .scroller {
+  flex: 1 1 100%;
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+}
+.root[data-toolbar-position="bottom"] :is(.toolbar, .pagination) {
+  padding: 12px 0 0;
+  gap: 12px;
+  border: 0;
+}
+.root[data-toolbar-position="bottom"] .toolbar {
+  flex: 1 1 590px;
+}
+.root[data-toolbar-position="bottom"] .pagination {
+  margin-left: auto;
+}
+.root[data-toolbar-position="bottom"] .toolbarPrimary {
+  display: flex;
+  flex: 1 1 180px;
+}
+.root[data-toolbar-position="bottom"] .recordCount {
+  margin: 0;
+  order: 0;
+}
+.root[data-toolbar-position="bottom"] .columnsPopover {
+  top: auto;
+  bottom: calc(100% + 7px);
+}
+@container (max-width:660px) {
+  .root[data-toolbar-position="bottom"] :is(.toolbarPrimary, .toolbarActions, .pagination) {
+    flex: 1 1 100%;
+  }
+}
+@media (max-width: 767px) {
+  .root[data-toolbar-position="bottom"]
+    :is(.toolbar, .pagination)
+    :is(button, summary, .columnsPopover label) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .root[data-toolbar-position="bottom"] .columnsPopover {
+    max-height: min(356px, 55dvh);
+    overflow: auto;
+  }
+}
