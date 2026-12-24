@@ -3,27 +3,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  TriangleAlert as AlarmTriangle,
   ArrowRight,
   ArrowUpRight,
-  Bot,
-  Check,
   CheckCircle2,
-  ChevronRight,
-  CircleDollarSign,
   FileSearch,
-  PackageCheck,
   RefreshCcw,
   Scale,
   ShieldCheck,
-  Ship,
-  Sparkles,
-  UserCheck,
-  Users,
-  CloudSun as WeatherSun,
-  Wrench,
-  X,
-  Zap,
+  Waves,
+  XCircle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { PageHeader } from "@/components/layout/page-header";
@@ -33,7 +21,7 @@ import { Button, Card, CardHeader, KeyValue } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { decisions, evidenceItems, featuredDecision } from "@/lib/operations-data";
 import { weatherWindows } from "@/lib/telemetry-data";
-import type { Decision, DecisionAlternative } from "@/lib/types";
+import type { ApprovalAction, Decision, DecisionAlternative, WeatherWindow } from "@/lib/types";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { useDemoWorkflow } from "@/lib/use-demo-workflow";
 import { isServerWorkflowAlternativeId } from "@/lib/server-workflow-contract";
@@ -46,10 +34,8 @@ import { cn } from "@/lib/utils";
 import { deteriorationRiskLabel } from "@/lib/deterioration-risk";
 import { decisionConfidence, decisionMoney, decisionQuantity } from "@/lib/decision-values";
 import { deriveQueryViewState, latestValidTimestamp, queryRuntimeHealth } from "@/lib/query-state";
-import type { ApprovalAction } from "@/lib/types";
 import type { OpenVigilCapability } from "@/lib/identity-session";
 
-const solutionIcons = [ShieldCheck, Scale, Zap];
 const approvalCapabilities: Readonly<Record<ApprovalAction, OpenVigilCapability>> = {
   approve: "mission.approve",
   reject: "mission.reject",
@@ -61,85 +47,118 @@ function AlternativeCard({
   option,
   selected,
   onSelect,
-  index,
+  disabled,
 }: {
   option: DecisionAlternative;
   selected: boolean;
   onSelect: () => void;
-  index: number;
+  disabled: boolean;
 }) {
-  const Icon = solutionIcons[index] ?? Scale;
   return (
     <button
+      type="button"
       className={cn(
         "alternative-card",
         selected && "alternative-card--selected",
         option.recommended && "alternative-card--recommended",
       )}
+      aria-pressed={selected}
+      title={`发电损失 ${decisionQuantity(option.estimatedEnergyLossMWh, "MWh")}`}
+      disabled={disabled}
       onClick={onSelect}
     >
-      {option.recommended ? (
-        <span className="recommended-ribbon">
-          <Sparkles size={11} /> AI 推荐
-        </span>
-      ) : null}
-      <div className="alternative-card__header">
-        <span className="alternative-icon">
-          <Icon size={18} />
+      <span className="alternative-card__header">
+        <StatusBadge
+          value={option.recommended ? "info" : option.safetyRisk}
+          label={option.recommended ? "AI 推荐" : "备选"}
+        />
+        <span className="radio-mark" aria-hidden="true" />
+      </span>
+      <strong className="alternative-title">
+        {option.label} · {option.title}
+      </strong>
+      <span className="alternative-description">{option.description}</span>
+      <span className="alternative-metrics">
+        <span>
+          <small>安全风险</small>
+          <strong>{localizedSeverityLabel(option.safetyRisk)}</strong>
         </span>
         <span>
-          <small>{option.label}</small>
-          <strong>{option.title}</strong>
-        </span>
-        <span className="radio-mark">{selected ? <Check size={11} /> : null}</span>
-      </div>
-      <p>{option.description}</p>
-      <div className="alternative-metrics">
-        <div>
-          <small>安全风险</small>
-          <StatusBadge
-            value={option.safetyRisk}
-            label={localizedSeverityLabel(option.safetyRisk)}
-            tone={
-              option.safetyRisk === "low"
-                ? "success"
-                : option.safetyRisk === "medium"
-                  ? "warning"
-                  : "critical"
-            }
-            compact
-          />
-        </div>
-        <div>
           <small>停机时间</small>
           <strong>{decisionQuantity(option.estimatedDowntimeHours, "h")}</strong>
-        </div>
-        <div>
+        </span>
+        <span>
           <small>预计成本</small>
           <strong>{decisionMoney(option.estimatedCostCny)}</strong>
-        </div>
-        <div>
-          <small>发电损失</small>
-          <strong>{decisionQuantity(option.estimatedEnergyLossMWh, "MWh")}</strong>
-        </div>
-        <div>
+        </span>
+        <span>
           <small>恶化概率</small>
           <strong
-            className={
-              option.deteriorationRiskPercent !== null && option.deteriorationRiskPercent > 30
-                ? "critical-text"
-                : ""
-            }
+            className={cn(
+              option.deteriorationRiskPercent !== null &&
+                option.deteriorationRiskPercent > 30 &&
+                "critical-text",
+            )}
           >
             {deteriorationRiskLabel(option.deteriorationRiskPercent)}
           </strong>
-        </div>
-      </div>
-      <div className="alternative-rationale">
-        <Bot size={13} />
-        <span>{option.rationale}</span>
-      </div>
+        </span>
+      </span>
+      <span className="alternative-rationale">{option.rationale}</span>
     </button>
+  );
+}
+
+const windowTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function SelectedPlan({
+  selected,
+  weatherWindow,
+}: {
+  selected: DecisionAlternative;
+  weatherWindow?: WeatherWindow;
+}) {
+  const starts = weatherWindow && new Date(weatherWindow.startsAt);
+  const windowLabel = starts
+    ? `${starts.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric", timeZone: "Asia/Shanghai" })} ${windowTime.format(starts)}`
+    : selected.weatherWindowId;
+  return (
+    <Card className="selected-plan-card">
+      <div className="decision-heading">
+        <span>已选方案</span>
+        <StatusBadge
+          value={selected.safetyRisk}
+          label={`安全风险 · ${localizedSeverityLabel(selected.safetyRisk)}`}
+        />
+      </div>
+      <h2 id="selected-plan-title">
+        {selected.label} · {selected.title}
+      </h2>
+      <div className="selected-plan-facts">
+        <KeyValue label="预计成本" value={decisionMoney(selected.estimatedCostCny)} />
+        <KeyValue label="停机时间" value={decisionQuantity(selected.estimatedDowntimeHours, "h")} />
+        <KeyValue
+          label="发电损失"
+          value={decisionQuantity(selected.estimatedEnergyLossMWh, "MWh")}
+        />
+        <KeyValue
+          label="恶化概率"
+          value={deteriorationRiskLabel(selected.deteriorationRiskPercent)}
+        />
+      </div>
+      <div className="execution-readiness">
+        <strong>
+          <Waves size={14} />
+          {windowLabel ? `窗口待复核 · ${windowLabel}` : "无需现场天气窗口"}
+        </strong>
+        <div>{selected.requiredResources.join(" · ") || "无需额外现场资源"}</div>
+      </div>
+    </Card>
   );
 }
 
@@ -152,9 +171,8 @@ export function DecisionCenterPage({ runtimeMode }: { runtimeMode: "demo" | "pro
   const [selectedId, setSelectedId] = useState(
     productionMode ? "" : featuredDecision.recommendedAlternativeId,
   );
-  const [comment, setComment] = useState(
-    productionMode ? "" : "同意执行方案 B。已确认安全措施、资源和气象窗口。",
-  );
+  const defaultComment = productionMode ? "" : "同意执行方案 B。已确认安全措施、资源和气象窗口。";
+  const [drafts, setDrafts] = useState(() => new Map<string, string>());
   const workflow = useDemoWorkflow();
   const [showAllEvidence, setShowAllEvidence] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -164,6 +182,7 @@ export function DecisionCenterPage({ runtimeMode }: { runtimeMode: "demo" | "pro
     queryFn: ({ signal }) =>
       apiGet<{ readonly data: readonly Decision[] }>("/api/decisions", signal),
     initialData: productionMode ? undefined : { data: decisions },
+    initialDataUpdatedAt: 0,
     retry: false,
     staleTime: 60_000,
   });
@@ -208,9 +227,16 @@ export function DecisionCenterPage({ runtimeMode }: { runtimeMode: "demo" | "pro
   const selected =
     currentDecision?.alternatives.find((option) => option.id === effectiveSelectedId) ??
     currentDecision?.alternatives[0];
+  const comment =
+    drafts.get(currentDecision?.id) ??
+    (isFeaturedDecision && selected
+      ? selected.id === featuredDecision.recommendedAlternativeId
+        ? defaultComment
+        : `同意执行${selected.label}。`
+      : "");
   const weatherWindow = productionMode
     ? undefined
-    : (weatherWindows.find((item) => item.id === selected?.weatherWindowId) ?? weatherWindows[0]);
+    : weatherWindows.find((item) => item.id === selected?.weatherWindowId);
   const relatedEvidence = productionMode
     ? (currentDecision?.evidenceIds ?? []).map((id) => ({ id, label: id }))
     : evidenceItems
@@ -233,8 +259,9 @@ export function DecisionCenterPage({ runtimeMode }: { runtimeMode: "demo" | "pro
     return () => window.clearTimeout(timer);
   }, [activeDecisionId, currentDecision, decisionItems, selectedId]);
 
+  const busy = submitting || (!productionMode && workflow.syncStatus === "saving");
   async function submitApproval(action: ApprovalAction) {
-    if (!currentDecision || !selected) return;
+    if (!currentDecision || !selected || busy) return;
     if (!canSubmitApproval(action)) {
       setApprovalError("当前身份或数据状态不允许执行此审批动作。");
       return;
@@ -289,23 +316,59 @@ export function DecisionCenterPage({ runtimeMode }: { runtimeMode: "demo" | "pro
     });
   }
 
-  if (!currentDecision) {
-    return (
-      <AppShell runtimeMode={runtimeMode} activePath="/decisions" pageHealth={pageHealth}>
-        <PageHeader
-          eyebrow="AI 运营"
-          title="决策中心"
-          description="基于安全、成本、停机损失、天气与资源的可解释运维决策"
-          breadcrumb={["AI 运营", "决策中心"]}
-          meta={productionMode ? <RuntimeHealthBadge health={pageHealth} /> : undefined}
-        />
+  const header = (
+    <PageHeader
+      title="决策中心"
+      breadcrumb={["AI 运营", "决策中心"]}
+      description="基于安全风险、运维成本、停机损失、海况窗口与运维资源的可解释多目标决策工作台"
+      actions={
+        currentDecision && (
+          <>
+            <div className="decision-shortcuts">
+              {productionMode && <RuntimeHealthBadge health={pageHealth} />}
+              <Button
+                size="sm"
+                onClick={() => document.getElementById("decision-evidence")?.scrollIntoView()}
+              >
+                <FileSearch size={14} /> 证据策略
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => document.getElementById("decision-review-queue")?.scrollIntoView()}
+              >
+                <ShieldCheck size={14} /> 审核队列
+              </Button>
+            </div>
+            <div className="decision-shortcuts">
+              <StatusBadge value="warning" label="人工审批策略 · 所有动作写入审计记录" />
+              <a
+                className="button button--secondary button--md"
+                href={`/missions/${encodeURIComponent(currentDecision.missionId)}`}
+              >
+                返回 Mission 详情
+              </a>
+            </div>
+          </>
+        )
+      }
+      meta={productionMode && !currentDecision && <RuntimeHealthBadge health={pageHealth} />}
+    />
+  );
+  const invalidReason = productionMode && comment.trim().length < 3;
+  const disabledFor = (action: ApprovalAction) =>
+    busy || !selected || invalidReason || !canSubmitApproval(action);
+
+  return (
+    <AppShell runtimeMode={runtimeMode} activePath="/decisions" pageHealth={pageHealth}>
+      <div className="decision-center">
+        {header}
         <QueryStateNotice
           state={decisionState}
           target="决策台账"
-          impact="审批队列和审批动作"
+          impact={currentDecision ? "审批队列和依赖最新 revision 的审批动作" : "审批队列和审批动作"}
           onRetry={() => void decisionQuery.refetch()}
         />
-        {decisionState.lifecycle === "success-empty" ? (
+        {decisionState.lifecycle === "success-empty" && (
           <Card>
             <CardHeader
               eyebrow={productionMode ? "生产数据" : "审核队列"}
@@ -313,504 +376,351 @@ export function DecisionCenterPage({ runtimeMode }: { runtimeMode: "demo" | "pro
               description="新 Mission 完成分析与多 Agent 复核后，决策会进入这里。"
             />
           </Card>
-        ) : null}
-      </AppShell>
-    );
-  }
-
-  return (
-    <AppShell runtimeMode={runtimeMode} activePath="/decisions" pageHealth={pageHealth}>
-      <PageHeader
-        eyebrow="AI 运营"
-        title="决策中心"
-        description="基于安全、成本、停机损失、天气与资源的可解释运维决策"
-        breadcrumb={["AI 运营", "决策中心"]}
-        meta={
-          <>
-            {productionMode ? <RuntimeHealthBadge health={pageHealth} /> : null}
-            <StatusBadge
-              value={isFeaturedDecision ? workflow.decisionStatus : currentDecision.status}
-              label={localizedStatusLabel(
-                isFeaturedDecision ? workflow.decisionStatus : currentDecision.status,
-              )}
-              tone={
-                (isFeaturedDecision ? workflow.decisionStatus : currentDecision.status) ===
-                "approved"
-                  ? "success"
-                  : "warning"
-              }
-              pulse={
-                (isFeaturedDecision ? workflow.decisionStatus : currentDecision.status) ===
-                "under-review"
-              }
-            />
-            <span className="page-meta-text">人工审批策略 · 所有动作写入审计记录</span>
-          </>
-        }
-        actions={
-          <>
-            <Button
-              variant="secondary"
-              onClick={() => document.getElementById("decision-evidence")?.scrollIntoView()}
+        )}
+        {currentDecision && (
+          <section className="decision-layout">
+            <aside
+              className="card decision-queue"
+              id="decision-review-queue"
+              aria-label="待决策队列"
             >
-              <FileSearch size={15} /> 证据策略
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => document.getElementById("decision-review-queue")?.scrollIntoView()}
-            >
-              <ShieldCheck size={15} /> 审核队列
-            </Button>
-          </>
-        }
-      />
-
-      <QueryStateNotice
-        state={decisionState}
-        target="决策台账"
-        impact="审批队列和依赖最新 revision 的审批动作"
-        onRetry={() => void decisionQuery.refetch()}
-      />
-
-      <section className="decision-layout">
-        <aside className="decision-queue" id="decision-review-queue">
-          <div className="decision-queue__header">
-            <div>
-              <span className="eyebrow">审核队列</span>
-              <h2>待决策事件</h2>
-            </div>
-            <span>{decisionItems.length}</span>
-          </div>
-          {decisionItems.map((decision, index) => (
-            <button
-              className={cn("decision-queue-item", decision.id === currentDecision.id && "active")}
-              key={decision.id}
-              onClick={() => {
-                setActiveDecisionId(decision.id);
-                setSelectedId(decision.recommendedAlternativeId);
-              }}
-              aria-pressed={decision.id === currentDecision.id}
-            >
-              <span
-                className={cn(
-                  "decision-queue-priority",
-                  decision.risk === "critical" && "critical",
-                )}
-              >
-                {index + 1}
-              </span>
-              <span>
-                <small className="mono">{decision.id}</small>
-                <strong>{decision.incident}</strong>
-                <em>
-                  {decision.turbineId} ·{" "}
-                  {localizedStatusLabel(
-                    !productionMode && decision.id === featuredDecision.id
-                      ? workflow.decisionStatus
-                      : decision.status,
-                  )}
-                </em>
-              </span>
-              <ChevronRight size={14} />
-            </button>
-          ))}
-          <div className="decision-queue__footer">
-            <CheckCircle2 size={14} />
-            <span>
-              <strong>
-                {productionMode
-                  ? `${decisionItems.filter((item) => item.status === "approved").length} 项已批准`
-                  : "12 项今日已完成"}
-              </strong>
-              <small>{productionMode ? "来自权威审批记录" : "平均审批 18 分钟"}</small>
-            </span>
-          </div>
-        </aside>
-
-        <main className="decision-workspace">
-          <Card className="decision-incident">
-            <div className="decision-incident__icon">
-              <AlarmTriangle size={21} />
-            </div>
-            <div className="decision-incident__copy">
-              <span className="eyebrow">事件 · {currentDecision.missionId}</span>
-              <h2>{currentDecision.incident}</h2>
-              <p>{currentDecision.diagnosis}</p>
-            </div>
-            <div className="decision-confidence">
-              <small>AI 置信度</small>
-              <strong>{decisionConfidence(currentDecision.confidencePercent)}</strong>
-              <span>高</span>
-            </div>
-            <a href={`/missions/${currentDecision.missionId}`}>
-              Mission 详情 <ArrowRight size={13} />
-            </a>
-          </Card>
-
-          <section className="decision-evidence-bar" id="decision-evidence">
-            <div>
-              <FileSearch size={15} />
-              <span>
-                <small>证据</small>
-                <strong>{relatedEvidence.length} 结构化证据</strong>
-              </span>
-            </div>
-            {relatedEvidence.slice(0, showAllEvidence ? relatedEvidence.length : 4).map((item) => (
-              <span className="evidence-source-chip" key={item.id}>
-                {item.label}
-              </span>
-            ))}
-            <button
-              type="button"
-              onClick={() => setShowAllEvidence((value) => !value)}
-              aria-expanded={showAllEvidence}
-            >
-              {showAllEvidence ? "收起证据" : "查看全部"} <ArrowRight size={12} />
-            </button>
-          </section>
-
-          <Card className="alternative-panel">
-            <CardHeader
-              eyebrow="备选方案"
-              title="候选运维方案"
-              description="选择方案以更新右侧风险与资源评估"
-              action={
-                <span className="comparison-label">
-                  <Scale size={13} /> 多目标权衡模型 v3.2
-                </span>
-              }
-            />
-            <div className="alternative-grid">
-              {currentDecision.alternatives.map((option, index) => (
-                <AlternativeCard
-                  key={option.id}
-                  option={option}
-                  index={index}
-                  selected={effectiveSelectedId === option.id}
-                  onSelect={() => setSelectedId(option.id)}
-                />
-              ))}
-            </div>
-          </Card>
-
-          <Card className="decision-explain">
-            <CardHeader
-              eyebrow="推荐依据"
-              title="AI 推荐依据"
-              description="公开的结构化依据，不包含模型隐藏推理"
-            />
-            <div className="decision-factor-grid">
-              <div>
-                <span className="factor-icon factor-icon--success">
-                  <ShieldCheck size={15} />
-                </span>
-                <span>
-                  <strong>恶化概率评估</strong>
-                  <small>
-                    所选方案恶化概率：{deteriorationRiskLabel(selected?.deteriorationRiskPercent)}
-                  </small>
-                </span>
+              <div className="decision-heading">
+                <h2>待决策队列</h2>
+                <StatusBadge value="info" label={`${decisionItems.length} 项`} />
               </div>
-              <div>
-                <span className="factor-icon factor-icon--info">
-                  <WeatherSun size={15} />
-                </span>
-                <span>
-                  <strong>匹配作业窗口</strong>
-                  <small>
-                    {selected?.weatherWindowId
-                      ? "已关联满足风速与浪高约束的作业窗口"
-                      : "该方案不依赖现场气象窗口"}
-                  </small>
-                </span>
-              </div>
-              <div>
-                <span className="factor-icon factor-icon--warning">
-                  <CircleDollarSign size={15} />
-                </span>
-                <span>
-                  <strong>控制经济损失</strong>
-                  <small>
-                    预计成本 {decisionMoney(selected?.estimatedCostCny)}，发电损失{" "}
-                    {decisionQuantity(selected?.estimatedEnergyLossMWh, "MWh")}
-                  </small>
-                </span>
-              </div>
-              <div>
-                <span className="factor-icon factor-icon--maintenance">
-                  <PackageCheck size={15} />
-                </span>
-                <span>
-                  <strong>所需资源</strong>
-                  <small>{selected?.requiredResources.join("、") || "无需额外现场资源"}</small>
-                </span>
-              </div>
-            </div>
-          </Card>
-        </main>
-
-        <aside className="decision-review-column">
-          <Card className="selected-plan-card">
-            <CardHeader eyebrow="已选方案" title={selected?.label ?? "方案 B"} />
-            <div className="selected-plan-title">
-              <span>
-                <Sparkles size={16} />
-              </span>
-              <div>
-                <strong>{selected?.title}</strong>
-                <small>{selected?.recommended ? "AI 首选方案" : "人工选择方案"}</small>
-              </div>
-            </div>
-            <div className="selected-plan-facts">
-              <KeyValue
-                label="安全风险"
-                value={
-                  <StatusBadge
-                    value={selected?.safetyRisk ?? "medium"}
-                    label={localizedSeverityLabel(selected?.safetyRisk ?? "medium")}
-                    tone="warning"
-                    compact
-                  />
-                }
-              />
-              <KeyValue label="预计成本" value={decisionMoney(selected?.estimatedCostCny)} />
-              <KeyValue
-                label="停机时间"
-                value={decisionQuantity(selected?.estimatedDowntimeHours, "小时")}
-              />
-              <KeyValue
-                label="发电损失"
-                value={decisionQuantity(selected?.estimatedEnergyLossMWh, "MWh")}
-              />
-              <KeyValue
-                label="故障恶化概率"
-                value={deteriorationRiskLabel(selected?.deteriorationRiskPercent)}
-              />
-            </div>
-          </Card>
-
-          <Card className="execution-readiness">
-            <CardHeader eyebrow="执行就绪度" title="作业条件" />
-            <div className="readiness-detail">
-              <span>
-                <WeatherSun size={16} />
-              </span>
-              <div>
-                <small>天气窗口</small>
+              {decisionItems.map((decision, index) => {
+                const state =
+                  !productionMode && decision.id === featuredDecision.id
+                    ? workflow.decisionStatus
+                    : decision.status;
+                const active = decision.id === currentDecision.id;
+                return (
+                  <button
+                    type="button"
+                    className="decision-queue-item"
+                    disabled={busy}
+                    key={decision.id}
+                    onClick={() => {
+                      if (active) return;
+                      setActiveDecisionId(decision.id);
+                      setSelectedId(
+                        decision.approval.selectedAlternativeId ??
+                          decision.recommendedAlternativeId,
+                      );
+                      setApprovalError(null);
+                      setShowAllEvidence(false);
+                    }}
+                    aria-pressed={active}
+                    title={`${index + 1} · ${localizedSeverityLabel(decision.risk)}风险 · ${localizedStatusLabel(state)}`}
+                  >
+                    <span className="decision-heading">
+                      <b className="mono">{decision.id}</b>
+                      <span
+                        className={cn(
+                          "decision-status",
+                          decision.risk === "critical" && "critical-text",
+                        )}
+                      >
+                        {localizedStatusLabel(state)}
+                      </span>
+                    </span>
+                    <span>
+                      {decision.turbineId} · {decision.incident}
+                    </span>
+                  </button>
+                );
+              })}
+              <div className="decision-queue__footer">
                 <strong>
                   {productionMode
-                    ? (selected?.weatherWindowId ?? "该方案无需现场天气窗口")
-                    : `${new Date(weatherWindow?.startsAt ?? "2026-08-14").toLocaleDateString(
-                        "zh-CN",
-                        {
-                          month: "short",
-                          day: "numeric",
-                        },
-                      )} · 08:00–16:00`}
+                    ? `${decisionItems.filter((item) => item.status === "approved").length} 项已批准`
+                    : "12 项今日已完成审批"}
                 </strong>
-                <em>
-                  {productionMode
-                    ? selected?.weatherWindowId
-                      ? "批准时由后端再次校验并原子预留窗口"
-                      : "无需海上现场资源"
-                    : `风速 ${weatherWindow?.windSpeedMps} m/s · 浪高 ${weatherWindow?.waveHeightM} m`}
-                </em>
+                <small>{productionMode ? "来自权威审批记录" : "平均审批响应时间 18 分钟"}</small>
               </div>
-              <StatusBadge
-                value={selected?.weatherWindowId ? "suitable" : "not-required"}
-                label={selected?.weatherWindowId ? "待批准时复核" : "无需窗口"}
-                tone={selected?.weatherWindowId ? "success" : "info"}
-                compact
-              />
-            </div>
-            <div className="execution-resource-list">
-              {(selected?.requiredResources ?? currentDecision.requiredResources).map(
-                (resource, index) => (
-                  <span key={resource}>
-                    {index === 0 ? (
-                      <Users size={13} />
-                    ) : resource.includes("CTV") || resource.includes("船") ? (
-                      <Ship size={13} />
-                    ) : resource.includes("备件") || resource.includes("套件") ? (
-                      <PackageCheck size={13} />
-                    ) : (
-                      <Wrench size={13} />
-                    )}
-                    <strong>{resource}</strong>
-                    <Check size={12} />
-                  </span>
-                ),
-              )}
-            </div>
-          </Card>
+            </aside>
 
-          <Card
-            className={cn("decision-approval", approval !== "pending" && "decision-approval--done")}
-          >
-            <CardHeader
-              eyebrow="人工审批"
-              title="授权执行"
-              description="批准、拒绝、修订与升级均写入审计记录"
-            />
-            {!productionMode && !isFeaturedDecision ? (
-              <div className="approval-policy" role="note">
-                <ShieldCheck size={15} />
-                <span>
-                  <strong>只读决策快照 · {localizedStatusLabel(currentDecision.status)}</strong>
-                  <small>
-                    当前演示仅允许 {featuredDecision.id} 写入服务器审计状态；该决策不会误改 WT-023
-                    闭环。
-                  </small>
-                </span>
-              </div>
-            ) : approval === "pending" ? (
-              <>
-                <div className="approval-policy">
-                  <ShieldCheck size={15} />
-                  <span>
-                    <strong>审批策略 HITL-HIGH-02</strong>
-                    <small>
-                      {approvalWritable
-                        ? `将${selected?.label ?? "所选方案"}（${selected?.id ?? "—"}）写入审批、审计与工单状态`
-                        : "D1 当前不可写；审批动作已切换为只读"}
-                    </small>
+            <div className="decision-workspace">
+              <Card className="decision-incident">
+                <div>
+                  <span>事件 · {currentDecision.missionId}</span>
+                  <h2>{currentDecision.incident}</h2>
+                  <p>
+                    <a href="#decision-evidence">{relatedEvidence.length} 项结构化证据</a> ·{" "}
+                    {currentDecision.diagnosis}
+                  </p>
+                </div>
+                <div className="decision-confidence">
+                  <small>AI 置信度</small>
+                  <strong>{decisionConfidence(currentDecision.confidencePercent)}</strong>
+                </div>
+              </Card>
+
+              <Card className="alternative-panel">
+                <div className="decision-heading">
+                  <h2>候选运维方案对比</h2>
+                  <span className="comparison-label">
+                    <Scale size={14} /> 多目标权衡模型{!productionMode && " v3.2"}
                   </span>
                 </div>
-                <label className="approval-field">
-                  <span>审批理由</span>
-                  <textarea
-                    value={comment}
-                    onChange={(event) => setComment(event.target.value)}
-                    disabled={!approvalWritable || submitting}
-                    placeholder={
-                      productionMode ? "请显式填写审批意见，提交后写入生产审计记录" : undefined
-                    }
-                  />
-                </label>
-                {approvalError ? (
-                  <p className="field-evidence-form__error" role="alert">
-                    {approvalError}
-                  </p>
-                ) : null}
-                <div className="decision-approval__actions">
-                  <Button
-                    variant="secondary"
-                    onClick={() => void submitApproval("reject")}
-                    disabled={
-                      !canSubmitApproval("reject") ||
-                      submitting ||
-                      (productionMode && comment.trim().length < 3)
-                    }
-                  >
-                    <X size={14} /> 拒绝
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => void submitApproval("request-revision")}
-                    disabled={
-                      !canSubmitApproval("request-revision") ||
-                      submitting ||
-                      (productionMode && comment.trim().length < 3)
-                    }
-                  >
-                    <RefreshCcw size={14} /> 要求修订
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => void submitApproval("escalate")}
-                    disabled={
-                      !canSubmitApproval("escalate") ||
-                      submitting ||
-                      (productionMode && comment.trim().length < 3)
-                    }
-                  >
-                    <ArrowUpRight size={14} /> 升级处理
-                  </Button>
-                  <Button
-                    variant="primary"
-                    onClick={() => void submitApproval("approve")}
-                    disabled={
-                      !comment.trim() ||
-                      (productionMode && comment.trim().length < 3) ||
-                      !canSubmitApproval("approve") ||
-                      submitting
-                    }
-                  >
-                    <UserCheck size={14} /> 批准方案
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <div className="decision-approved-result">
-                <span>
-                  {approval === "approve" ? (
-                    <CheckCircle2 size={26} />
-                  ) : approval === "request-revision" ? (
-                    <RefreshCcw size={26} />
-                  ) : approval === "escalate" ? (
-                    <ArrowUpRight size={26} />
-                  ) : (
-                    <X size={26} />
+                {currentDecision.alternatives.length ? (
+                  <div className="alternative-grid" role="group" aria-label="候选运维方案">
+                    {currentDecision.alternatives.map((option) => (
+                      <AlternativeCard
+                        key={option.id}
+                        option={option}
+                        selected={option.id === selected?.id}
+                        disabled={busy}
+                        onSelect={() => {
+                          setSelectedId(option.id);
+                          setApprovalError(null);
+                        }}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p>当前决策暂无候选方案。</p>
+                )}
+              </Card>
+
+              {selected && (
+                <Card className="decision-explain">
+                  <h2>AI 推荐依据（公开可审计）</h2>
+                  <div className="decision-factor-grid">
+                    <div>
+                      <strong>恶化概率评估</strong>
+                      <p>
+                        所选方案恶化概率：
+                        {deteriorationRiskLabel(selected.deteriorationRiskPercent)}
+                      </p>
+                    </div>
+                    <div>
+                      <strong>海况作业窗口匹配</strong>
+                      <p>
+                        {weatherWindow ? (
+                          <>
+                            {new Date(weatherWindow.startsAt).toLocaleDateString("zh-CN", {
+                              month: "short",
+                              day: "numeric",
+                              timeZone: "Asia/Shanghai",
+                            })}{" "}
+                            {windowTime.format(new Date(weatherWindow.startsAt))}–
+                            {windowTime.format(new Date(weatherWindow.endsAt))}（风速{" "}
+                            {weatherWindow.windSpeedMps} m/s · 浪高 {weatherWindow.waveHeightM} m）
+                          </>
+                        ) : selected.weatherWindowId ? (
+                          "批准时由后端再次校验并原子预留窗口"
+                        ) : (
+                          "该方案不依赖现场气象窗口"
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                </Card>
+              )}
+
+              <Card className="decision-evidence-bar" id="decision-evidence">
+                <div className="decision-heading">
+                  <h2>结构化证据 · {relatedEvidence.length} 项</h2>
+                  {relatedEvidence.length > 4 && (
+                    <Button
+                      size="sm"
+                      onClick={() => setShowAllEvidence((v) => !v)}
+                      aria-expanded={showAllEvidence}
+                      aria-controls="decision-evidence-items"
+                    >
+                      {showAllEvidence ? "收起证据" : "查看全部"} <ArrowRight size={12} />
+                    </Button>
                   )}
-                </span>
-                <h3>
-                  {approval === "approve"
-                    ? `${productionMode ? currentDecision.approval.selectedAlternativeId : (workflow.approval?.selectedAlternativeId ?? "所选方案")} 已批准`
-                    : approval === "request-revision"
-                      ? "已请求 AI 修订"
-                      : approval === "escalate"
-                        ? "已升级至场站经理"
-                        : "方案已拒绝"}
-                </h3>
-                <p>
-                  {productionMode
-                    ? currentDecision.approval.comment ||
-                      currentDecision.approval.reason ||
-                      "审批记录已写入权威后端。"
-                    : approval === "approve"
-                      ? workflow.workOrderStatus === "scheduled"
-                        ? `${selected?.label ?? "所选方案"}「${selected?.title ?? ""}」已写入工单 WO-20260823-017 并排程。`
-                        : workflow.workOrderStatus === "in-progress"
-                          ? "审批门禁已解除；工单 WO-20260823-017 正在现场执行。"
-                          : workflow.workOrderStatus === "completed"
-                            ? "审批门禁已解除；工单 WO-20260823-017 已完成并验证。"
-                            : "审批记录已写入，等待工单状态同步。"
-                      : workflow.approval?.comment}
-                </p>
-                <small>
-                  {productionMode
-                    ? `${currentDecision.approval.approver ?? "—"} · ${
-                        currentDecision.approval.timestamp
-                          ? new Date(currentDecision.approval.timestamp).toLocaleString("zh-CN")
-                          : "—"
-                      }`
-                    : `${workflow.approval?.approver ?? "—"} · ${
-                        workflow.approval?.approverRole ?? "—"
-                      } · ${
-                        workflow.approval
-                          ? new Date(workflow.approval.timestamp).toLocaleString("zh-CN")
-                          : "—"
-                      }`}
-                </small>
-                {!productionMode ? (
-                  <Button
-                    variant="secondary"
-                    disabled={!workflow.writable}
-                    onClick={() =>
-                      workflow.dispatch({
-                        type: "replay-approval",
-                        timestamp: new Date().toISOString(),
-                      })
-                    }
-                  >
-                    重放审批环节
-                  </Button>
-                ) : null}
-              </div>
-            )}
-          </Card>
-        </aside>
-      </section>
+                </div>
+                <div id="decision-evidence-items">
+                  {relatedEvidence
+                    .slice(0, showAllEvidence ? relatedEvidence.length : 4)
+                    .map((item) => (
+                      <span className="evidence-source-chip" key={item.id} title={item.id}>
+                        {item.label}
+                      </span>
+                    ))}
+                  {relatedEvidence.length === 0 && <span>暂无关联证据</span>}
+                </div>
+              </Card>
+            </div>
+
+            <aside className="decision-review-column" aria-label="方案与审批">
+              {selected && <SelectedPlan selected={selected} weatherWindow={weatherWindow} />}
+              <Card
+                className={cn(
+                  "decision-approval",
+                  approval !== "pending" && "decision-approval--done",
+                )}
+              >
+                <div className="decision-heading">
+                  <h2>
+                    <ShieldCheck size={16} />
+                    人工审批 · 授权执行
+                  </h2>
+                  {(productionMode || isFeaturedDecision) && approval === "pending" && (
+                    <Button
+                      className="decision-escalate"
+                      size="sm"
+                      onClick={() => void submitApproval("escalate")}
+                      disabled={disabledFor("escalate")}
+                    >
+                      <ArrowUpRight size={13} />
+                      升级处理
+                    </Button>
+                  )}
+                </div>
+                {!productionMode && !isFeaturedDecision ? (
+                  <div className="approval-policy" role="note">
+                    <strong>只读决策快照 · {localizedStatusLabel(currentDecision.status)}</strong>
+                    <p>
+                      当前演示仅允许 {featuredDecision.id} 写入服务器审计状态，该决策不会误改 WT-023
+                      闭环。
+                    </p>
+                  </div>
+                ) : approval === "pending" ? (
+                  <>
+                    <label className="approval-field">
+                      <span className="sr-only">审批理由</span>
+                      <textarea
+                        rows={3}
+                        aria-describedby="approval-policy"
+                        value={comment}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setDrafts((previous) => new Map(previous).set(currentDecision.id, value));
+                        }}
+                        disabled={!approvalWritable || busy || !selected}
+                        placeholder={
+                          productionMode ? "请显式填写审批意见，提交后写入生产审计记录" : undefined
+                        }
+                      />
+                    </label>
+                    {(approvalError || (isFeaturedDecision && workflow.lastSyncError)) && (
+                      <p className="decision-error" role="alert">
+                        {approvalError || workflow.lastSyncError}
+                      </p>
+                    )}
+                    <div className="decision-approval__actions">
+                      <Button
+                        size="sm"
+                        onClick={() => void submitApproval("reject")}
+                        disabled={disabledFor("reject")}
+                      >
+                        <XCircle size={14} />
+                        拒绝
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => void submitApproval("request-revision")}
+                        disabled={disabledFor("request-revision")}
+                      >
+                        要求修订
+                      </Button>
+                      <Button
+                        variant="primary"
+                        aria-label="批准方案"
+                        aria-describedby={selected ? "selected-plan-title" : undefined}
+                        onClick={() => void submitApproval("approve")}
+                        disabled={!comment.trim() || disabledFor("approve")}
+                      >
+                        <CheckCircle2 size={16} />
+                        {isFeaturedDecision && selected
+                          ? `批准${selected.label}并下发工单`
+                          : "批准方案"}
+                      </Button>
+                    </div>
+                    <div className="approval-policy" id="approval-policy" role="status">
+                      <strong>审批策略 HITL-HIGH-02</strong>
+                      <p>
+                        {busy
+                          ? "正在提交审批…"
+                          : !selected
+                            ? "暂无方案可供审批"
+                            : !approvalWritable
+                              ? productionMode
+                                ? "当前身份或台账状态不允许审批"
+                                : "D1 当前不可写，审批动作已切换为只读"
+                              : invalidReason
+                                ? "审批理由至少需要 3 个字符"
+                                : `将${selected.label}（${selected.id}）写入审批、审计与工单状态`}
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <div className="decision-approved-result" role="status" data-action={approval}>
+                    <span>
+                      {approval === "approve" ? (
+                        <CheckCircle2 size={26} />
+                      ) : approval === "request-revision" ? (
+                        <RefreshCcw size={26} />
+                      ) : approval === "escalate" ? (
+                        <ArrowUpRight size={26} />
+                      ) : (
+                        <XCircle size={26} />
+                      )}
+                    </span>
+                    <h3>
+                      {approval === "approve"
+                        ? `${productionMode ? currentDecision.approval.selectedAlternativeId : (workflow.approval?.selectedAlternativeId ?? "所选方案")} 已批准`
+                        : approval === "request-revision"
+                          ? "已请求 AI 修订"
+                          : approval === "escalate"
+                            ? "已升级至场站经理"
+                            : "方案已拒绝"}
+                    </h3>
+                    <p>
+                      {productionMode
+                        ? currentDecision.approval.comment ||
+                          currentDecision.approval.reason ||
+                          "审批记录已写入权威后端。"
+                        : approval === "approve"
+                          ? workflow.workOrderStatus === "scheduled"
+                            ? `${selected?.label ?? "所选方案"}「${selected?.title ?? ""}」已写入工单 WO-20260823-017 并排程。`
+                            : workflow.workOrderStatus === "in-progress"
+                              ? "审批门禁已解除；工单 WO-20260823-017 正在现场执行。"
+                              : workflow.workOrderStatus === "completed"
+                                ? "审批门禁已解除；工单 WO-20260823-017 已完成并验证。"
+                                : "审批记录已写入，等待工单状态同步。"
+                          : workflow.approval?.comment}
+                    </p>
+                    <small>
+                      {productionMode
+                        ? `${currentDecision.approval.approver ?? "—"} · ${
+                            currentDecision.approval.timestamp
+                              ? new Date(currentDecision.approval.timestamp).toLocaleString("zh-CN")
+                              : "—"
+                          }`
+                        : `${workflow.approval?.approver ?? "—"} · ${
+                            workflow.approval?.approverRole ?? "—"
+                          } · ${
+                            workflow.approval
+                              ? new Date(workflow.approval.timestamp).toLocaleString("zh-CN")
+                              : "—"
+                          }`}
+                    </small>
+                    {!productionMode ? (
+                      <Button
+                        variant="secondary"
+                        disabled={!workflow.writable || busy}
+                        onClick={() =>
+                          workflow.dispatch({
+                            type: "replay-approval",
+                            timestamp: new Date().toISOString(),
+                          })
+                        }
+                      >
+                        重放审批环节
+                      </Button>
+                    ) : null}
+                  </div>
+                )}
+              </Card>
+            </aside>
+          </section>
+        )}
+      </div>
     </AppShell>
   );
 }
