@@ -1,7 +1,6 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
+import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
   Activity,
@@ -115,6 +114,21 @@ export function AgentDrawer({
       onClose();
     },
   });
+  useEffect(() => {
+    if (configOpen)
+      dialogRef.current
+        ?.querySelector(".agent-config-preview")
+        ?.scrollIntoView({ block: "nearest" });
+  }, [configOpen, dialogRef]);
+
+  useEffect(() => {
+    if (toolTest.data || toolTest.error || runtimeCommand.error || deployRelease.error) {
+      dialogRef.current
+        ?.querySelector(".agent-tool-test-result")
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }, [toolTest.data, toolTest.error, runtimeCommand.error, deployRelease.error, dialogRef]);
+
   const requestRuntimeCommand = (action: "start" | "stop") => {
     const reason = window.prompt(
       action === "start" ? "请输入启动原因或变更单号" : "请输入停止原因或变更单号",
@@ -199,7 +213,10 @@ export function AgentDrawer({
                   : "暂无执行记录"}
               </em>
             </div>
-            <a href={agent.currentMissionId ? `/missions/${agent.currentMissionId}` : "/missions"}>
+            <a
+              aria-label="查看当前 Mission"
+              href={agent.currentMissionId ? `/missions/${agent.currentMissionId}` : "/missions"}
+            >
               <ArrowRight size={14} />
             </a>
           </section>
@@ -235,9 +252,9 @@ export function AgentDrawer({
                     pulse={task.status === "working"}
                     compact
                   />
-                  <Link href={task.href} aria-label={`打开 ${task.association}`}>
+                  <a href={task.href} aria-label={`打开 ${task.association}`}>
                     <ArrowRight size={13} />
-                  </Link>
+                  </a>
                 </li>
               ))}
             </ol>
@@ -270,7 +287,7 @@ export function AgentDrawer({
           <h3>知识来源</h3>
           <div className="agent-knowledge-list">
             {knowledgeSources.map((document) => (
-              <Link href={`/knowledge?document=${document.id}`} key={document.id}>
+              <a href={`/knowledge?document=${document.id}`} key={document.id}>
                 <BookOpen size={13} />
                 <span>
                   <strong>{document.title}</strong>
@@ -279,7 +296,7 @@ export function AgentDrawer({
                   </small>
                 </span>
                 <ArrowRight size={12} />
-              </Link>
+              </a>
             ))}
           </div>
         </section>
@@ -436,7 +453,11 @@ export function AgentDrawer({
           >
             <TerminalSquare size={14} /> 查看日志
           </Button>
-          <Button variant="secondary" onClick={() => setConfigOpen((value) => !value)}>
+          <Button
+            variant="secondary"
+            aria-expanded={configOpen}
+            onClick={() => setConfigOpen((value) => !value)}
+          >
             <Cpu size={14} /> 配置
           </Button>
           <Button

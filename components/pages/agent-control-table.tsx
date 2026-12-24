@@ -26,6 +26,7 @@ export function AgentControlTable({
     () => [
       {
         id: "agent",
+        size: 219,
         header: "Agent",
         accessorFn: (row) => row.agent.name,
         cell: ({ row }) => (
@@ -37,34 +38,40 @@ export function AgentControlTable({
       },
       {
         id: "layer",
+        size: 98,
         header: "层级",
         accessorFn: (row) => row.agent.layer,
         cell: ({ row }) => agentLayerMeta[row.original.agent.layer].label,
       },
       {
         id: "status",
+        size: 111,
         header: "状态",
         accessorFn: (row) => row.agent.status,
         cell: ({ row }) => <StatusBadge value={row.original.agent.status} compact />,
       },
       {
         id: "task",
+        size: 285,
         header: "当前任务",
         accessorFn: (row) => row.currentTask,
       },
       {
         id: "queue",
+        size: 88,
         header: "队列",
         accessorFn: (row) => row.agent.queueDepth,
       },
       {
         id: "success",
+        size: 99,
         header: "成功率",
         accessorFn: (row) => row.agent.metrics.successRate,
         cell: ({ row }) => `${row.original.agent.metrics.successRate}%`,
       },
       {
         id: "latency",
+        size: 100,
         header: "延迟",
         accessorFn: (row) => row.agent.metrics.averageLatencySeconds,
         cell: ({ row }) => `${row.original.agent.metrics.averageLatencySeconds}s`,
