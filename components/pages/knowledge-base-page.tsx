@@ -4,14 +4,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { MouseEvent } from "react";
 import {
   ArrowRight,
-  BookMarked,
   CheckCircle2,
-  Database,
-  FileSearch,
-  Filter,
-  Layers3,
-  Library,
-  Link2,
+  Copy,
+  FileText,
+  Network,
   LoaderCircle,
   Search,
   ShieldAlert,
@@ -24,6 +20,7 @@ import { useQuery } from "@tanstack/react-query";
 import { DataTable } from "@/components/data-display/data-table";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { AppShell } from "@/components/layout/app-shell";
+import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/primitives";
 import { apiGet } from "@/lib/api-client";
@@ -48,6 +45,7 @@ import {
 import styles from "./knowledge-base-page.module.css";
 
 interface KnowledgeDocumentsEnvelope {
+  readonly meta?: { readonly total: number; readonly hasMore?: boolean };
   readonly data: {
     readonly documents: readonly KnowledgeDocument[];
   };
@@ -64,8 +62,6 @@ const typeLabel: Record<KnowledgeDocumentType, string> = {
   "inspection-report": "巡检报告",
   "scada-analysis-report": "SCADA 报告",
 };
-
-const availableTypes = [...new Set(knowledgeDocuments.map((document) => document.type))].sort();
 
 const formatDate = (value: string): string =>
   !Number.isFinite(Date.parse(value))
@@ -194,9 +190,11 @@ function DocumentDrawer({
 }
 
 export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "production" }) {
+  const { can } = useOpenVigilIdentity();
   const workflow = useDemoWorkflow();
   const [query, setQuery] = useState("");
   const [type, setType] = useState<"all" | KnowledgeDocumentType>("all");
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [selectedDocument, setSelectedDocument] = useState<KnowledgeDocument | null>(null);
   const [citedPage, setCitedPage] = useState<number | null>(null);
   const [citedPassageId, setCitedPassageId] = useState<string | null>(null);
@@ -207,7 +205,14 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
   const parserCapabilities = useKnowledgeParserHealth(runtimeMode === "production");
   const documentQuery = useQuery({
     queryKey: ["knowledge-documents", runtimeMode],
-    queryFn: ({ signal }) => apiGet<KnowledgeDocumentsEnvelope>("/api/knowledge-documents", signal),
+    queryFn: ({ signal }) =>
+      apiGet<KnowledgeDocumentsEnvelope>(
+        runtimeMode === "demo"
+          ? "/api/knowledge-documents?pageSize=50"
+          : "/api/knowledge-documents",
+        signal,
+      ),
+    initialDataUpdatedAt: 0,
     initialData: runtimeMode === "demo" ? { data: { documents: knowledgeDocuments } } : undefined,
     refetchInterval: (query) =>
       runtimeMode === "production" &&
@@ -247,8 +252,15 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
 
   const documents = useMemo(() => {
     const catalog = documentQuery.data?.data.documents ?? [];
-    return workflowDocument ? [workflowDocument, ...catalog] : [...catalog];
+    if (workflowDocument && !catalog.some((doc) => doc.id === workflowDocument.id)) {
+      return [workflowDocument, ...catalog];
+    }
+    return catalog;
   }, [documentQuery.data?.data.documents, workflowDocument]);
+  const availableTypes = useMemo(
+    () => [...new Set(documents.map((doc) => doc.type))].sort(),
+    [documents],
+  );
   const filteredDocuments = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
     return documents.filter((document) => {
@@ -258,6 +270,7 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
         document.id,
         document.title,
         document.type,
+        typeLabel[document.type],
         document.equipment,
         document.manufacturer ?? "",
         document.summary,
@@ -271,6 +284,7 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
 
   const openDocument = useCallback(
     (document: KnowledgeDocument, page: number | null = null, passage: string | null = null) => {
+      setPreviewId(document.id);
       setSelectedDocument(document);
       setCitedPage(page);
       setCitedPassageId(passage);
@@ -315,7 +329,7 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
     () => [
       {
         accessorKey: "title",
-        header: "文档",
+        header: "文档标题与编号",
         cell: ({ row }) => (
           <button
             className={styles.documentLink}
@@ -325,20 +339,13 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
               openDocument(row.original);
             }}
           >
-            <span>
-              {row.original.type === "incident-case" ? (
-                <BookMarked size={15} />
-              ) : (
-                <FileSearch size={15} />
-              )}
-            </span>
+            <FileText size={14} aria-hidden="true" />
             <span>
               <strong>{row.original.title}</strong>
               <small>{row.original.id}</small>
             </span>
           </button>
         ),
-        size: 320,
       },
       {
         accessorKey: "type",
@@ -348,6 +355,7 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
       {
         accessorKey: "equipment",
         header: "设备 / 范围",
+        cell: ({ row }) => <span>{row.original.equipment}</span>,
       },
       {
         accessorKey: "manufacturer",
@@ -395,118 +403,129 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
       setUnlistedCitation(citation);
     }
   };
+  const production = runtimeMode === "production";
+  const hasCatalog = !!documentQuery.data;
+  const partial = documentQuery.data?.meta?.hasMore;
   const metrics = [
     [
-      Library,
       "文档数",
-      documents.length,
-      runtimeMode === "production"
-        ? "权威制品台账"
-        : workflowDocument
-          ? "+1 条工作流沉淀"
-          : "精选目录",
+      hasCatalog ? documents.length : "—",
+      partial
+        ? `已载入 · 共 ${documentQuery.data?.meta?.total} 份`
+        : production
+          ? "权威制品台账"
+          : workflowDocument
+            ? "+1 条工作流沉淀"
+            : "精选权威目录",
     ],
     [
-      Database,
       "可检索",
-      documents.filter((item) => item.vectorized).length,
-      runtimeMode === "production" ? "真实 embedding 状态" : "演示元数据",
+      hasCatalog ? documents.filter((item) => item.vectorized).length : "—",
+      production ? "向量索引就绪" : "演示检索目录",
     ],
-    [Layers3, "故障案例", runtimeMode === "production" ? "—" : failureCases.length, "闭环归档"],
     [
-      Link2,
-      "WT-023 证据",
-      runtimeMode === "production" ? "—" : featuredMission.evidenceIds.length,
-      runtimeMode === "production" ? "按检索范围计算" : featuredMission.id,
+      "故障案例",
+      production ? "—" : failureCases.length,
+      production ? "按检索范围计算" : "闭环归档案例",
+    ],
+    [
+      production ? "关联证据" : "WT-023 证据",
+      production ? "—" : featuredMission.evidenceIds.length,
+      production ? "按检索范围计算" : `关联 ${featuredMission.id}`,
     ],
   ] as const;
 
   return (
     <AppShell runtimeMode={runtimeMode} activePath="/knowledge">
-      <PageHeader
-        eyebrow="知识与数据"
-        title="知识库"
-        description="统一检索风机手册、维护规程、SCADA 报告和已闭环故障案例，并查看可追溯的来源引用。"
-        breadcrumb={["知识与数据", "知识库"]}
-        meta={
-          <>
-            <StatusBadge value="ready" label={`${documents.length} 份文档`} tone="success" />
-            <span className="page-meta-text">
-              {runtimeMode === "production"
-                ? "PostgreSQL 制品台账 · pgvector + Neo4j 混合检索"
-                : "确定性演示数据 · 不是生产向量库"}
-            </span>
-          </>
-        }
-        actions={
-          runtimeMode === "production" ? <KnowledgeUploadActions upload={upload} /> : undefined
-        }
-      />
+      <div className={styles.page} data-workspace="knowledge">
+        <PageHeader
+          eyebrow="知识与数据"
+          title="知识库"
+          description={
+            <>
+              <StatusBadge
+                value={
+                  documentQuery.isError ? "degraded" : documentQuery.isPending ? "working" : "ready"
+                }
+                tone={
+                  documentQuery.isError ? "warning" : documentQuery.isPending ? "info" : "success"
+                }
+                label={
+                  documentQuery.isPending
+                    ? "正在读取目录"
+                    : !hasCatalog
+                      ? "目录不可用"
+                      : `${documents.length} 份受控文档`
+                }
+              />
+              <span>
+                统一检索风机手册、维护规程、SCADA 报告和已闭环故障案例，并查看可追溯来源引用
+              </span>
+            </>
+          }
+          breadcrumb={["知识与数据", "知识库"]}
+          actions={
+            <>
+              {production ? <KnowledgeUploadActions upload={upload} /> : null}
+              {can("view.knowledge") ? (
+                <a className="button button--primary button--md" href="/knowledge-graph">
+                  <Network size={16} /> 打开故障知识图谱
+                </a>
+              ) : null}
+            </>
+          }
+        />
 
-      {documentQuery.isError ? (
-        <section className="controlled-entry-note" role="alert">
-          <ShieldAlert size={16} />
-          <span>
-            <strong>生产知识目录暂时不可用</strong>
-            <small>未回退到演示文档，请检查 Python 后端、对象存储与身份授权。</small>
-          </span>
-        </section>
-      ) : null}
-      {runtimeMode === "production" ? <KnowledgeParserHealth health={parserCapabilities} /> : null}
-      <KnowledgeUploadFeedback upload={upload} runtimeMode={runtimeMode} />
-
-      <section className={styles.metrics} aria-label="知识库统计">
-        {metrics.map(([Icon, label, value, note]) => (
-          <article key={label}>
-            <span>
-              <Icon size={17} />
-            </span>
+        {documentQuery.isError ? (
+          <section className={`card ${styles.catalogError}`} role="alert">
+            <ShieldAlert size={16} />
             <div>
-              <small>{label}</small>
-              <strong>{value}</strong>
-            </div>
-            <em>{note}</em>
-          </article>
-        ))}
-      </section>
-
-      <div className={styles.layout}>
-        <section className={styles.libraryPanel}>
-          <header className={styles.panelHeader}>
-            <div>
-              <span>文档目录</span>
-              <h2>知识文档</h2>
+              <strong>{production ? "生产知识目录暂时不可用" : "演示知识目录刷新失败"}</strong>
               <p>
-                {runtimeMode === "production"
-                  ? "目录来自服务端制品台账；索引状态、模型和来源哈希均为实际持久化结果。"
-                  : "搜索、筛选、排序、分页与行选择均在当前确定性数据集上真实执行。"}
+                {documentQuery.error.message}
+                {hasCatalog
+                  ? " · 显示上一次成功读取的目录。"
+                  : production
+                    ? " · 未回退到演示文档。"
+                    : null}
               </p>
             </div>
-            {workflowDocument ? (
-              <span className={styles.workflowReady}>
-                <Sparkles size={13} /> 闭环案例已派生
-              </span>
-            ) : null}
-          </header>
+            <Button
+              size="sm"
+              loading={documentQuery.isFetching}
+              onClick={() => void documentQuery.refetch()}
+            >
+              重试
+            </Button>
+          </section>
+        ) : null}
+        {runtimeMode === "production" ? (
+          <KnowledgeParserHealth health={parserCapabilities} />
+        ) : null}
+        <KnowledgeUploadFeedback upload={upload} runtimeMode={runtimeMode} />
 
-          <div className={styles.filters}>
-            <label className={styles.searchField}>
-              <Search size={15} aria-hidden="true" />
-              <input
-                aria-label="搜索知识文档"
-                placeholder="搜索标题、ID、设备、标签或摘要…"
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-              {query ? (
-                <button aria-label="清除搜索" type="button" onClick={() => setQuery("")}>
-                  <X size={13} />
-                </button>
+        <section className={styles.metrics} aria-label="知识库统计">
+          {metrics.map(([label, value, note]) => (
+            <article className="card" key={label}>
+              <span>{label}</span>
+              <strong>{value}</strong>
+              <small>{note}</small>
+            </article>
+          ))}
+        </section>
+
+        <div className={styles.layout}>
+          <section className={`card ${styles.libraryPanel}`} aria-label="文档目录">
+            <header className={styles.panelHeader}>
+              <div>
+                <span>文档目录</span>
+                <h2>知识文档列表</h2>
+              </div>
+              {workflowDocument ? (
+                <span className={styles.workflowReady}>
+                  <Sparkles size={13} /> 闭环案例已派生
+                </span>
               ) : null}
-            </label>
-            <label className={styles.selectField}>
-              <Filter size={14} aria-hidden="true" />
               <select
                 aria-label="按文档类型筛选"
                 value={type}
@@ -519,41 +538,87 @@ export function KnowledgeBasePage({ runtimeMode }: { runtimeMode: "demo" | "prod
                   </option>
                 ))}
               </select>
+            </header>
+            <label className={styles.searchField}>
+              <Search size={14} aria-hidden="true" />
+              <input
+                aria-label="搜索知识文档"
+                placeholder="搜索标题、ID（如 KB-MB-PROC-004）、设备或摘要…"
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {query ? (
+                <button aria-label="清除搜索" type="button" onClick={() => setQuery("")}>
+                  <X size={14} />
+                </button>
+              ) : null}
             </label>
-          </div>
+            {hasCatalog ? (
+              <DataTable
+                toolbarPosition="bottom"
+                quickFilters={<span className={styles.tableTools}>文档操作</span>}
+                initialColumnVisibility={{
+                  manufacturer: false,
+                  updatedAt: false,
+                  vectorized: production,
+                }}
+                columnPairs={{ version: "pageCount" }}
+                renderRowSummary={(doc) => (
+                  <section className={styles.summary} aria-label="文档摘要">
+                    <header>
+                      <strong>文档摘要 · {doc.id}</strong>
+                      <StatusBadge
+                        value={doc.vectorized ? "ready" : "pending"}
+                        label={doc.version}
+                        tone={doc.vectorized ? "success" : "warning"}
+                      />
+                    </header>
+                    <p>{doc.summary}</p>
+                  </section>
+                )}
+                bulkActions={[
+                  {
+                    label: "复制文档 ID",
+                    icon: <Copy size={14} />,
+                    onActivate: async (rows) =>
+                      navigator.clipboard.writeText(rows.map((row) => row.id).join(", ")),
+                  },
+                ]}
+                columns={columns}
+                csvExport={{
+                  filename: "openvigil-knowledge-documents.csv",
+                  columns: [
+                    { label: "Document ID", value: (row) => row.id },
+                    { label: "Title", value: (row) => row.title },
+                    { label: "Type", value: (row) => row.type },
+                    { label: "Equipment", value: (row) => row.equipment },
+                    { label: "Manufacturer", value: (row) => row.manufacturer },
+                    { label: "Version", value: (row) => row.version },
+                    { label: "Updated", value: (row) => row.updatedAt },
+                  ],
+                }}
+                data={filteredDocuments}
+                emptyMessage="没有符合搜索与类型筛选条件的文档"
+                getRowId={(document) => document.id}
+                initialSorting={[{ id: "updatedAt", desc: true }]}
+                pageSize={6}
+                selectedRowId={previewId}
+                onRowActivate={(document) => openDocument(document)}
+              />
+            ) : documentQuery.isPending ? (
+              <p role="status">正在读取知识文档…</p>
+            ) : null}
+          </section>
 
-          <DataTable
-            bulkActions={[
-              {
-                label: "复制文档 ID",
-                onActivate: async (rows) =>
-                  navigator.clipboard.writeText(rows.map((row) => row.id).join(", ")),
-              },
-            ]}
-            columns={columns}
-            csvExport={{
-              filename: "openvigil-knowledge-documents.csv",
-              columns: [
-                { label: "Document ID", value: (row) => row.id },
-                { label: "Title", value: (row) => row.title },
-                { label: "Type", value: (row) => row.type },
-                { label: "Equipment", value: (row) => row.equipment },
-                { label: "Manufacturer", value: (row) => row.manufacturer },
-                { label: "Version", value: (row) => row.version },
-                { label: "Updated", value: (row) => row.updatedAt },
-              ],
-            }}
-            data={filteredDocuments}
-            emptyMessage="没有符合搜索与类型筛选条件的文档"
-            getRowId={(document) => document.id}
-            initialSorting={[{ id: "updatedAt", desc: true }]}
-            pageSize={6}
-            selectedRowId={selectedDocument?.id}
-            onRowActivate={(document) => openDocument(document)}
-          />
-        </section>
+          <KnowledgeAssistantPanel runtimeMode={runtimeMode} openCitation={openCitation} />
+        </div>
 
-        <KnowledgeAssistantPanel runtimeMode={runtimeMode} openCitation={openCitation} />
+        <p className={styles.catalogNote}>
+          {production
+            ? "PostgreSQL 制品台账 · pgvector + Neo4j 混合检索"
+            : "确定性演示数据 · 未连接生产向量库"}
+        </p>
       </div>
 
       {selectedDocument ? (

@@ -2,15 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import {
-  ArrowRight,
-  Bot,
-  FileCheck2,
-  LoaderCircle,
-  Send,
-  ShieldAlert,
-  Sparkles,
-} from "lucide-react";
+import { BookOpen, ChevronRight, LoaderCircle, Send, ShieldAlert, Sparkles } from "lucide-react";
 import { StatusBadge } from "@/components/data-display/status-badge";
 import { Button } from "@/components/ui/primitives";
 import { apiPost } from "@/lib/api-client";
@@ -44,6 +36,7 @@ function isAssistantSuccess(value: unknown): value is AssistantSuccessEnvelope {
     envelope.ok === true &&
     envelope.error === null &&
     typeof envelope.data?.answer?.answer?.summary === "string" &&
+    Array.isArray(envelope.data.answer.answer.findings) &&
     Array.isArray(envelope.data.answer.citations) &&
     typeof envelope.meta?.deterministic === "boolean" &&
     typeof envelope.meta.realEmbedding === "boolean"
@@ -58,20 +51,49 @@ function CitationButton({
   readonly onOpen: (citation: SourceCitation) => void;
 }) {
   return (
-    <button className={styles.citation} type="button" onClick={() => onOpen(citation)}>
-      <span>
-        <FileCheck2 size={14} /> {citation.docId} ·{" "}
-        {knowledgeSourceLocation({
-          page_number: citation.page,
-          native_locator: citation.nativeLocator ?? {},
-        })}
-      </span>
-      <strong>{citation.title}</strong>
-      <small>{citation.summary}</small>
-      <em>
-        打开来源 <ArrowRight size={12} />
-      </em>
-    </button>
+    <article className={styles.citation}>
+      <button type="button" onClick={() => onOpen(citation)}>
+        <span>
+          {citation.docId} ·{" "}
+          {knowledgeSourceLocation({
+            page_number: citation.page,
+            native_locator: citation.nativeLocator ?? {},
+          })}
+        </span>
+        <span>{citation.title}</span>
+        <span className={styles.srOnly}>打开来源</span>
+      </button>
+      {citation.summary ? (
+        <details>
+          <summary>
+            摘录 <ChevronRight size={12} />
+          </summary>
+          <p>{citation.summary}</p>
+        </details>
+      ) : null}
+    </article>
+  );
+}
+
+function Finding({ finding }: { finding: KnowledgeAssistantAnswer["answer"]["findings"][number] }) {
+  const references = [...finding.evidenceIds, ...finding.passageIds];
+  return (
+    <article className={styles.finding}>
+      <strong>
+        {finding.label} · {finding.value}
+      </strong>
+      <p>{finding.interpretation}</p>
+      <small>
+        {references.length
+          ? references.map((reference, index) => (
+              <span key={reference}>
+                {index > 0 ? "\u00a0· " : ""}
+                {reference}
+              </span>
+            ))
+          : "无可追溯段落"}
+      </small>
+    </article>
   );
 }
 
@@ -125,41 +147,58 @@ export function KnowledgeAssistantPanel({
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void askQuestion(question);
+    if (!assistantLoading) void askQuestion(question);
   };
+  const production = runtimeMode === "production";
+  const findings = answer?.answer.findings ?? [];
+  // Show trend and fault evidence together when both were retrieved for the demo diagnosis.
+  const diagnosticPair = production
+    ? []
+    : findings.filter(({ label }) => label === "振动趋势" || label === "故障特征");
+  const highlights = diagnosticPair.length === 2 ? diagnosticPair : findings.slice(0, 2);
+  const otherFindings = findings.filter((finding) => !highlights.includes(finding));
+
   return (
-    <aside className={styles.assistantPanel} aria-label="知识助手">
+    <aside className={`card ${styles.assistantPanel}`} aria-label="知识助手">
       <header className={styles.assistantHeader}>
-        <span>
-          <Bot size={18} />
-        </span>
+        <BookOpen size={16} aria-hidden="true" />
         <div>
-          <small>知识助手</small>
-          <h2>带来源的回答</h2>
+          <h2>知识助手 · 带来源的回答</h2>
+          <p>Passage 级可追溯引用问答</p>
         </div>
-        <StatusBadge value="demo" label="确定性检索" tone="info" />
+        <StatusBadge
+          value={production ? "hybrid" : "demo"}
+          label={production ? "混合检索" : "确定性检索"}
+          tone="info"
+        />
       </header>
 
       <form className={styles.questionForm} onSubmit={onSubmit}>
-        <label htmlFor="knowledge-question">向 WT-023 知识域提问</label>
-        <div>
-          <textarea
-            id="knowledge-question"
-            maxLength={500}
-            rows={3}
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-          />
-          <Button
-            aria-label="发送问题"
-            loading={assistantLoading}
-            size="icon"
-            type="submit"
-            variant="primary"
-          >
-            <Send size={15} />
-          </Button>
-        </div>
+        <label className={styles.srOnly} htmlFor="knowledge-question">
+          {production ? "向知识库提问" : "向 WT-023 知识域提问"}
+        </label>
+        <textarea
+          id="knowledge-question"
+          maxLength={500}
+          rows={1}
+          value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+        <Button
+          aria-label="发送问题"
+          loading={assistantLoading}
+          size="icon"
+          type="submit"
+          variant="primary"
+        >
+          <Send size={14} />
+        </Button>
       </form>
 
       {assistantError ? (
@@ -175,45 +214,37 @@ export function KnowledgeAssistantPanel({
       {assistantLoading && !answer ? (
         <div className={styles.loadingAnswer} aria-live="polite">
           <LoaderCircle className="spin" size={18} />
-          正在对固定知识目录执行关键词打分…
+          {production ? "正在检索授权范围内的知识文档…" : "正在检索演示知识目录…"}
         </div>
       ) : null}
 
       {answer ? (
         <div className={styles.answer} aria-live="polite">
           <section className={styles.answerSummary}>
-            <span>
-              <Sparkles size={14} /> 结构化回答
-            </span>
+            <strong>
+              <Sparkles size={14} /> 结构化回答 · 针对“{answer.question}”
+            </strong>
             <h3>{answer.answer.headline}</h3>
             <p>{answer.answer.summary}</p>
-            <div>
-              <strong>{answer.answer.confidencePercent}%</strong>
-              <small>Mission 诊断置信度</small>
-            </div>
           </section>
 
-          <div className={styles.findings}>
-            {answer.answer.findings.map((finding) => (
-              <article key={finding.label}>
-                <span>{finding.label}</span>
-                <strong>{finding.value}</strong>
-                <p>{finding.interpretation}</p>
-                <small>
-                  {[...finding.evidenceIds, ...finding.passageIds].join(" · ") || "无可追溯段落"}
-                </small>
-              </article>
-            ))}
-          </div>
-
-          <section className={styles.conclusion}>
-            <strong>结论与边界</strong>
-            <p>{answer.answer.conclusion}</p>
-          </section>
+          {highlights.map((finding, index) => (
+            <Finding key={index} finding={finding} />
+          ))}
+          {otherFindings.length > 0 && (
+            <details className={styles.moreFindings} key={answer.responseId}>
+              <summary>
+                更多分析 · {otherFindings.length} 项 <ChevronRight size={13} />
+              </summary>
+              {otherFindings.map((finding, index) => (
+                <Finding key={index} finding={finding} />
+              ))}
+            </details>
+          )}
 
           <section className={styles.sources}>
             <div>
-              <span>来源引用</span>
+              <strong>来源引用定位</strong>
               <small>{answer.citations.length} 个可追溯来源</small>
             </div>
             {answer.citations.map((citation) => (
@@ -221,6 +252,15 @@ export function KnowledgeAssistantPanel({
             ))}
           </section>
 
+          <section className={styles.conclusion}>
+            <header>
+              <strong>结论与边界</strong>
+              <span>
+                {production ? "首条引用得分" : "置信度"} {answer.answer.confidencePercent}%
+              </span>
+            </header>
+            <p>{answer.answer.conclusion}</p>
+          </section>
           <div className={styles.disclaimer}>
             <ShieldAlert size={14} />
             <p>{answer.disclaimer}</p>

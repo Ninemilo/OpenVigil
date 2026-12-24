@@ -71,6 +71,9 @@ export interface DataTableProps<TData extends RowData> {
   readonly onRowActivate?: (row: TData) => void;
   readonly selectedRowId?: string | null;
   readonly initialSorting?: SortingState;
+  readonly initialColumnVisibility?: ColumnVisibilityState;
+  /** Preview the selected row on this page, falling back to the first visible result. */
+  readonly renderRowSummary?: (row: TData) => ReactNode;
   readonly pageSize?: number;
   readonly emptyMessage?: string;
   readonly searchTextForRow?: (row: TData) => string;
@@ -141,6 +144,8 @@ export function DataTable<TData extends RowData>({
   onRowActivate,
   selectedRowId = null,
   initialSorting = [],
+  initialColumnVisibility = {},
+  renderRowSummary,
   pageSize = 6,
   emptyMessage = "没有匹配的记录",
   searchTextForRow,
@@ -154,7 +159,8 @@ export function DataTable<TData extends RowData>({
   onSelectionChange,
 }: DataTableProps<TData>) {
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
-  const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({});
+  const [columnVisibility, setColumnVisibility] =
+    useState<ColumnVisibilityState>(initialColumnVisibility);
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
   const [pagination, setPagination] = useState<PaginationState>({
     pageIndex: 0,
@@ -216,6 +222,9 @@ export function DataTable<TData extends RowData>({
   });
 
   const visibleRows = table.getRowModel().rows;
+  const summaryRow = renderRowSummary
+    ? (visibleRows.find((row) => row.id === selectedRowId) ?? visibleRows[0])
+    : undefined;
   const selectedCount = Object.keys(rowSelection).length;
   const selectedRows = useMemo(
     () => filteredData.filter((row) => rowSelection[getRowId(row)]),
@@ -396,7 +405,9 @@ export function DataTable<TData extends RowData>({
             {visibleRows.length > 0 ? (
               visibleRows.map((row) => (
                 <tr
-                  className={selectedRowId === row.id ? styles.activeRow : undefined}
+                  className={
+                    (summaryRow?.id ?? selectedRowId) === row.id ? styles.activeRow : undefined
+                  }
                   key={row.id}
                   tabIndex={onRowActivate ? 0 : undefined}
                   onClick={(event) => {
@@ -432,6 +443,7 @@ export function DataTable<TData extends RowData>({
         </table>
       </div>
 
+      {summaryRow && renderRowSummary?.(summaryRow.original)}
       {toolbarPosition === "bottom" && toolbar}
       <div className={styles.pagination}>
         <span>
