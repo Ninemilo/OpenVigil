@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, CircleCheck, ServerCrash } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
-import { PageHeader } from "@/components/layout/page-header";
+import { StatusBadge } from "@/components/data-display/status-badge";
+import { GuideLink } from "@/components/layout/guide-link";
 import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
 import { Button, Card, CardHeader } from "@/components/ui/primitives";
 import { apiGet } from "@/lib/api-client";
@@ -30,6 +32,55 @@ interface MissionPage {
 }
 interface ModalRun {
   readonly modal_observations: readonly { readonly id: string; readonly frequency_hz: number }[];
+}
+
+// Display-only examples. These never enter the authorized asset list or a command payload.
+const sampleFields = [
+  {
+    label: "塔筒一阶固有频率 (模态)",
+    value: "0.241 Hz",
+    hint: "基线 0.248 Hz · 待校准复核",
+    tone: "warning",
+  },
+  {
+    label: "预应力钢绞线直接索力",
+    value: "1,420 kN",
+    hint: "索束 T-04 · 仪器直接测量",
+    tone: "success",
+  },
+  {
+    label: "结构工程复核 Mission",
+    value: "待提交",
+    hint: "需绑定原始结构 JSON 波形文件",
+    tone: "info",
+  },
+] as const;
+
+function StructuralPreview({ open }: { open: boolean }) {
+  return (
+    <div id="structural-preview" aria-live="polite">
+      {open ? (
+        <section className={styles.examples} aria-label="试点字段示例">
+          {sampleFields.map(({ label, value, hint, tone }) => (
+            <div key={label}>
+              <h3>
+                {label}
+                <StatusBadge value="sample" label="示例" tone={tone} />
+              </h3>
+              <strong>{value}</strong>
+              <small>{hint}</small>
+            </div>
+          ))}
+        </section>
+      ) : (
+        <div className={styles.empty}>
+          <CircleCheck size={28} aria-hidden="true" />
+          <h3>尚无实测结构数据</h3>
+          <p>请先配置生产结构网关并完成现场校准登记，再进入“模态频率复核”或“直接索力复测”流程。</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function StructuralPage({ runtimeMode }: { readonly runtimeMode: "demo" | "production" }) {
@@ -68,6 +119,8 @@ export function StructuralPage({ runtimeMode }: { readonly runtimeMode: "demo" |
   const externalLocked = workflowLocked || acquisitionLocked;
   const interactionLocked = externalLocked || command.unknown;
   const production = runtimeMode === "production";
+  const [showPreview, setShowPreview] = useState(false);
+  const preview = !production && showPreview;
   const assetsQuery = useQuery({
     queryKey: ["structural-assets", assetCursor.value],
     enabled: production,
@@ -229,43 +282,75 @@ export function StructuralPage({ runtimeMode }: { readonly runtimeMode: "demo" |
   }
   return (
     <AppShell activePath="/structural" runtimeMode={runtimeMode}>
-      <PageHeader
-        title="混塔结构工作台"
-        eyebrow="Onshore · Hybrid tower"
-        description="从实际模态与直接索力测量进入工程复核、受控复测和待审案例。现场资格等待试点资料验证。"
-      />
       <div className={styles.stack}>
-        {!production ? (
-          <div className={styles.notice} role="status">
-            结构工作台需要连接权威后端。当前为演示运行时，尚无结构数据；请配置生产网关后使用实际采集与审核。
+        <header className={styles.heading}>
+          <div>
+            <span>Onshore · Hybrid Tower</span>
+            <h1>混塔结构工作台</h1>
+            <p>
+              从实际模态与直接索力测量进入工程复核、受控复测和待审案例 · 现场资格等待试点资料验证
+            </p>
           </div>
-        ) : null}
+          <GuideLink
+            className="button button--secondary button--md"
+            href="/guide/structural-review"
+          >
+            查看混塔复核指南 <ArrowRight size={14} aria-hidden="true" />
+          </GuideLink>
+        </header>
+        {!production && (
+          <Card className={styles.banner}>
+            <p role="status">
+              <ServerCrash size={16} aria-hidden="true" />
+              结构工作台需要连接权威后端。当前为演示运行时，尚无实测结构波形数据。预览中的示例不能用于工程复核。
+            </p>
+            <Button
+              variant="primary"
+              size="sm"
+              aria-expanded={preview}
+              aria-controls="structural-preview"
+              onClick={() => setShowPreview(!preview)}
+            >
+              {preview ? "恢复空状态" : "预览试点字段布局"}
+            </Button>
+          </Card>
+        )}
         <Card className={styles.panel}>
           <CardHeader
             title="结构资产与观测"
-            description="构件、索束、测点和校准版本来自数据库；未知数值保留缺失。"
+            description="构件、索束、测点和校准版本来自权威数据库，未知数值保持缺失"
           />
-          <label className={styles.field}>
-            选择授权机组
-            <select
-              disabled={!production || assetsQuery.isPending || command.busy || interactionLocked}
-              value={turbineId}
-              onChange={(event) => changeTurbine(event.target.value)}
-            >
-              <option value="">请选择机组</option>
-              {[...loadedAssets.values()].map((item) => (
-                <option key={item.turbine_id} value={item.turbine_id}>
-                  {item.turbine_id} · {item.model}
-                </option>
-              ))}
-            </select>
-          </label>
-          <StructuralPagination
-            label="机组"
-            cursor={assetCursor}
-            nextCursor={assetsQuery.data?.next_cursor}
-            disabled={assetsQuery.isFetching || command.busy || interactionLocked}
-          />
+          <div className={styles.picker}>
+            <label className={styles.field}>
+              选择授权机组
+              {production ? (
+                <select
+                  disabled={assetsQuery.isPending || command.busy || interactionLocked}
+                  value={turbineId}
+                  onChange={(event) => changeTurbine(event.target.value)}
+                >
+                  <option value="">请选择机组</option>
+                  {[...loadedAssets.values()].map((item) => (
+                    <option key={item.turbine_id} value={item.turbine_id}>
+                      {item.turbine_id} · {item.model}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select disabled={!preview} defaultValue="">
+                  <option value="">请选择机组（暂无授权混塔试点机组）</option>
+                  {preview && <option value="HT-PILOT-01">HT-PILOT-01 · 混塔样机（示例）</option>}
+                </select>
+              )}
+            </label>
+            <StructuralPagination
+              label="机组"
+              cursor={assetCursor}
+              nextCursor={assetsQuery.data?.next_cursor}
+              disabled={!production || assetsQuery.isFetching || command.busy || interactionLocked}
+            />
+          </div>
+          {!production && <StructuralPreview open={preview} />}
           {production && assetsQuery.isPending ? <p role="status">正在读取资产…</p> : null}
           {assetsQuery.error ? (
             <p role="alert">
@@ -276,7 +361,7 @@ export function StructuralPage({ runtimeMode }: { readonly runtimeMode: "demo" |
           {production && assetsQuery.data && !assetsQuery.data.turbines.length ? (
             <p>当前权限范围内暂无机组。</p>
           ) : null}
-          {turbineId ? (
+          {production && turbineId ? (
             <>
               {topologyQuery.isPending || healthQuery.isPending ? (
                 <p role="status">正在读取构件与结构观测…</p>
@@ -294,7 +379,7 @@ export function StructuralPage({ runtimeMode }: { readonly runtimeMode: "demo" |
                   </Button>
                 </p>
               ) : null}
-              <p>
+              <p className={styles.assessment}>
                 {structuralStatus(health?.assessment_status ?? "no_data")} ·{" "}
                 {structuralStatus(health?.baseline_status ?? "unavailable")}
               </p>

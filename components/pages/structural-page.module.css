@@ -1,6 +1,247 @@
+/* finesse · register=product · shell=floating-sidebar · palette=aurora-sky-yellow
+ * SOUL=6 SPECTACLE=2 DENSITY=7 · 2026-12-24 */
 .stack {
+  --muted: light-dark(#607490, #afbed6);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
+  padding-top: 20px;
+  overflow-wrap: anywhere;
+}
+
+.heading,
+.banner,
+.examples h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.heading {
+  align-items: flex-end;
+  gap: 16px;
+}
+.heading span {
+  display: block;
+  font-size: var(--font-metadata);
+  line-height: 17px;
+  letter-spacing: 0.05em;
+  font-weight: 650;
+  color: var(--primary);
+  text-transform: uppercase;
+}
+.heading h1 {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 36px;
+  margin: 4px 0;
+  letter-spacing: -0.025em;
+}
+.heading p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.heading a {
+  flex: none;
+  font-weight: 500;
+  padding-inline: 16px;
+  gap: 2px;
+}
+.banner {
+  padding: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.banner p {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--foreground-muted);
+  font-size: var(--font-secondary);
+  line-height: 16px;
+}
+.banner svg {
+  color: light-dark(#da6800, #ffc859);
+  flex: none;
+}
+.banner button,
+.stack .row[aria-label] button {
+  height: 32px;
+  padding-inline: 14px;
+  font-size: var(--font-secondary);
+  line-height: 16px;
+}
+
+.stack .panel {
+  padding: 20px;
+}
+.stack :global(.card-header) {
+  padding: 0;
+  margin-bottom: 20px;
+}
+.stack :global(.card-header) h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 28px;
+  font-weight: 700;
+}
+.stack :global(.card-header) p,
+.empty p {
+  font-size: var(--font-secondary);
+  line-height: 16px;
+  margin: 0;
+  color: var(--muted);
+}
+.picker,
+.picker .field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.stack .field {
+  min-width: 0;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--foreground-muted);
+  font-weight: 600;
+}
+.stack .field :is(select, input, textarea) {
+  background: color-mix(in srgb, var(--glass-highlight) 78%, transparent);
+  border-color: var(--glass-edge);
+  border-radius: var(--radius-md);
+  font-weight: 400;
+  padding-inline: 16px;
+  max-width: 100%;
+}
+.stack .field :is(select, input, textarea):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.picker .field {
+  font-size: var(--font-secondary);
+  line-height: 16px;
+}
+.picker .field select {
+  line-height: normal;
+  min-height: 41px;
+  text-overflow: ellipsis;
+}
+.picker select:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  color: var(--foreground-muted);
+  -webkit-text-fill-color: currentColor;
+}
+.stack .row[aria-label] {
+  margin-top: 12px;
+  gap: 8px;
+}
+.picker .row[aria-label] {
+  margin-top: 0;
+}
+.stack .row[aria-label] button {
+  font-weight: 500;
+  color: var(--foreground-muted);
+}
+.empty,
+.examples > div,
+.grid > div,
+.stack .item {
+  background: var(--glass-inset);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-md);
+}
+.empty,
+.examples > div {
+  display: grid;
+  gap: 8px;
+}
+.empty {
+  margin-top: 20px;
+  padding: 32px;
+  text-align: center;
+  justify-items: center;
+}
+.empty svg {
+  color: light-dark(#92a5be, #b3c2dc);
+}
+.empty h3,
+.examples h3,
+.grid h3 {
+  font-weight: 700;
+}
+.empty h3 {
+  font-size: 14px;
+  margin: 0;
+  line-height: 20px;
+}
+.empty p {
+  max-width: 448px;
+  text-wrap: balance;
+}
+.examples {
+  margin-top: 28px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.examples > div,
+.grid > div {
+  min-width: 0;
+  padding: 16px;
+}
+.examples h3 {
+  margin: 0;
+  font-size: var(--font-secondary);
+  gap: 8px;
+  line-height: 16px;
+}
+.examples :global(.status-badge) {
+  border-color: color-mix(in srgb, var(--badge-color) 29%, transparent);
+  background: color-mix(in srgb, var(--badge-bg) 79%, transparent);
+  flex: none;
+  height: 22px;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: var(--font-metadata);
+  font-weight: 600;
+}
+.examples strong {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 32px;
+  font-variant-numeric: tabular-nums;
+}
+.examples small {
+  font-size: var(--font-metadata);
+  line-height: 17px;
+  color: var(--muted);
+}
+.stack .panel > p,
+.stack .field + form,
+.stack .field + section {
+  margin-top: 16px;
+}
+.stack .panel > .assessment {
+  margin: 20px 0 12px;
+  font-weight: 600;
+  color: var(--foreground-muted);
+}
+.grid p {
+  margin: 6px 0 0;
+  color: var(--foreground-muted);
+}
+.grid h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.stack .panel [role="alert"] {
+  color: var(--critical);
+}
+.stack .panel [role="alert"] button {
+  margin-inline-start: 10px;
 }
 .grid {
   display: grid;
@@ -150,5 +391,38 @@
   }
   .facts dd {
     margin-bottom: 10px;
+  }
+}
+@media (max-width: 1023px) {
+  .heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+@media (max-width: 767px) {
+  .examples {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .stack :is(button, .heading a, .field select, .field input) {
+    min-height: 44px;
+  }
+}
+@media (max-width: 375px) {
+  .stack .panel,
+  .banner,
+  .grid > div {
+    padding: 14px;
+  }
+  .picker .field select {
+    padding-inline: 10px;
+  }
+  .stack .row[aria-label] button {
+    flex: auto;
+    padding-inline: 6px;
+  }
+  .empty {
+    padding: 24px 16px;
   }
 }

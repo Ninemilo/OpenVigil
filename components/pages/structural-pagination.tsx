@@ -29,7 +29,7 @@ export function StructuralPagination({
   readonly disabled: boolean;
 }) {
   return (
-    <div className={styles.row} aria-label={`${label}分页`}>
+    <div className={styles.row} role="group" aria-label={`${label}分页`}>
       <Button disabled={disabled || !cursor.hasPrevious} onClick={cursor.first}>
         {label}首页
       </Button>
