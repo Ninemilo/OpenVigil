@@ -29,30 +29,19 @@ export const assessmentColumns: readonly LegacyColumnDef<PredictiveAssessment, u
   {
     accessorKey: "anomalyScore",
     header: "异常分数",
-    cell: ({ row }) => (
-      <span>
-        <strong>{row.original.anomalyScore.toFixed(2)}</strong>
-        <small>证据等级 {row.original.evidenceBand}/5</small>
-      </span>
-    ),
+    cell: ({ row }) => <strong>{row.original.anomalyScore.toFixed(2)}</strong>,
   },
   {
     accessorKey: "activeAlarmCount",
     header: "活跃告警",
-    cell: ({ row }) => (
-      <span>
-        <strong>{row.original.activeAlarmCount}</strong>
-        <small>权威告警记录</small>
-      </span>
-    ),
+    cell: ({ row }) => <span>{row.original.activeAlarmCount} 条</span>,
   },
   {
     accessorKey: "evidenceBand",
     header: "证据等级",
     cell: ({ row }) => (
       <span>
-        <strong>{row.original.evidenceBand} / 5</strong>
-        <small>{trendLabels[row.original.trend]}</small>
+        {row.original.evidenceBand} / 5 · {trendLabels[row.original.trend]}
       </span>
     ),
   },

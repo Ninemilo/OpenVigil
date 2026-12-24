@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   predictiveAssessments,
@@ -88,14 +88,24 @@ export function usePredictiveMaintenance({ runtimeMode }: { runtimeMode: "demo" 
     ).sort(byPriority);
   }, [assessmentsQuery.data?.data, runtimeMode, workflow]);
 
+  // Apply a deep link once, so a later matrix or table selection stays selected.
+  const selectionInitialized = useRef(false);
   useEffect(() => {
     if (!fleet.length) return;
-    const requested = new URLSearchParams(window.location.search).get("turbineId")?.toUpperCase();
+    const requested =
+      !selectionInitialized.current &&
+      new URLSearchParams(window.location.search).get("turbineId")?.toUpperCase();
     const next =
       (requested && fleet.some((item) => item.turbineId === requested) ? requested : null) ??
       (fleet.some((item) => item.turbineId === selectedId) ? selectedId : fleet[0].turbineId);
-    if (next === selectedId) return;
-    const timer = window.setTimeout(() => setSelectedId(next), 0);
+    if (next === selectedId) {
+      selectionInitialized.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      selectionInitialized.current = true;
+      setSelectedId(next);
+    }, 0);
     return () => window.clearTimeout(timer);
   }, [fleet, selectedId]);
 
@@ -125,8 +135,10 @@ export function usePredictiveMaintenance({ runtimeMode }: { runtimeMode: "demo" 
     : null;
   const trendData = useMemo(
     () =>
-      selected ? createTrendData(selected, timeWindow, closedLoop) : { health: [], anomaly: [] },
-    [closedLoop, selected, timeWindow],
+      runtimeMode === "demo" && selected
+        ? createTrendData(selected, timeWindow, closedLoop)
+        : { health: [], anomaly: [] },
+    [closedLoop, runtimeMode, selected, timeWindow],
   );
   const matrix = useMemo(
     () =>

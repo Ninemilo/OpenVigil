@@ -42,16 +42,20 @@ function powerMarkers(
   primary: string,
   surface: string,
   signal: boolean,
-  mini: boolean,
+  size: "mini" | "small" | "full",
 ) {
-  const anomalySize = signal ? Math.min(7, Math.max(3, 500 / data.length)) : 7;
+  const mini = size === "mini";
+  const anomalySize = signal
+    ? Math.min(size === "small" ? 5 : 7, Math.max(3, 500 / data.length))
+    : 7;
+  const eventSize = size === "small" ? 7 : 9;
   return data.flatMap((point, index) => {
     if (!point.aiEvent && !point.anomaly) return [];
     const coord = [index, point.value];
     const marker = {
       coord,
       name: point.aiEvent ? "AI 事件" : "异常",
-      symbolSize: mini ? 3 : point.aiEvent ? 9 : anomalySize,
+      symbolSize: mini ? 3 : point.aiEvent ? eventSize : anomalySize,
       itemStyle: {
         color: point.aiEvent ? primary : "#f43f5e",
         borderColor: surface,
@@ -59,7 +63,14 @@ function powerMarkers(
       },
     };
     return point.aiEvent && !mini
-      ? [{ coord, symbolSize: 18, itemStyle: { color: color.modifyAlpha(primary, 0.22) } }, marker]
+      ? [
+          {
+            coord,
+            symbolSize: eventSize * 2,
+            itemStyle: { color: color.modifyAlpha(primary, 0.22) },
+          },
+          marker,
+        ]
       : [marker];
   });
 }
@@ -119,7 +130,14 @@ export function TimeSeriesChart({
   useEffect(() => {
     if (!elementRef.current) return;
     const chart = init(elementRef.current);
-    const miniSignal = Boolean(signalColor && typeof height === "number" && height < 120);
+    const signalSize =
+      signalColor && typeof height === "number" && height < 160
+        ? height < 120
+          ? "mini"
+          : "small"
+        : "full";
+    const miniSignal = signalSize === "mini";
+    const smallSignal = signalSize === "small";
     const text = css("--foreground-muted", "#647179");
     const grid = css("--chart-grid", "#e9edef");
     const primary = signalColor ?? css("--chart-line", "#00a4ee");
@@ -143,11 +161,13 @@ export function TimeSeriesChart({
         dashboard && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450,
       grid: miniSignal
         ? { left: 16, right: 16, top: 12, bottom: 20 }
-        : compact
-          ? { left: 4, right: 4, top: 6, bottom: 2, containLabel: false }
-          : dashboard
-            ? { left: 22, right: 22, top: 20, bottom: 26 }
-            : { left: 12, right: 18, top: 36, bottom: 28, containLabel: true },
+        : smallSignal
+          ? { left: 19, right: 19, top: 14, bottom: 24 }
+          : compact
+            ? { left: 4, right: 4, top: 6, bottom: 2, containLabel: false }
+            : dashboard
+              ? { left: 22, right: 22, top: 20, bottom: 26 }
+              : { left: 12, right: 18, top: 36, bottom: 28, containLabel: true },
       legend:
         compact || !secondaryData
           ? undefined
@@ -259,10 +279,12 @@ export function TimeSeriesChart({
                     compact || miniSignal
                       ? { show: false }
                       : {
-                          formatter: `阈值 ${threshold} ${unit}`,
+                          formatter: smallSignal
+                            ? `阈值 ${threshold}`
+                            : `阈值 ${threshold} ${unit}`,
                           color: warning,
                           fontSize: 11,
-                          position: signalColor ? "insideStartTop" : "insideEndTop",
+                          position: signalColor && !smallSignal ? "insideStartTop" : "insideEndTop",
                         },
                   lineStyle: { color: warning, type: "dashed", width: 1 },
                   data: [{ yAxis: threshold }],
@@ -275,7 +297,7 @@ export function TimeSeriesChart({
                 symbolSize: 7,
                 label: { show: false },
                 data: dashboard
-                  ? powerMarkers(data, primary, surface, Boolean(signalColor), miniSignal)
+                  ? powerMarkers(data, primary, surface, Boolean(signalColor), signalSize)
                   : [
                       ...data
                         .filter((point) => point.anomaly)
