@@ -87,6 +87,22 @@ def _production_kwargs() -> dict:
     }
 
 
+@pytest.mark.parametrize(
+    ("overrides", "first_error"),
+    [
+        ({"release_id": "development", "eam_enabled": False}, "immutable release ID"),
+        ({"release_image_digest": "sha256:" + "0" * 64}, "non-placeholder image"),
+        ({"embedding_api_base": "https://name@example.org"}, "credential-free HTTPS"),
+        ({"ingest_source_api_keys": {}, "eam_enabled": False}, "every telemetry source"),
+        ({"eam_enabled": False, "model_inference_targets": {}}, "governed EAM"),
+        ({"model_inference_targets": {}}, "governed model inference target"),
+    ],
+)
+def test_production_checks_preserve_failure_order(overrides: dict, first_error: str) -> None:
+    with pytest.raises(ValidationError, match=first_error):
+        Settings(**(_production_kwargs() | overrides))
+
+
 def test_sqlite_cannot_masquerade_as_production() -> None:
     with pytest.raises(ValidationError, match="SQLite is test-only"):
         Settings(

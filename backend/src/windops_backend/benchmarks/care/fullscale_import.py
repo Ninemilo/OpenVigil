@@ -24,7 +24,7 @@ from windops_backend.benchmarks.care.contract import (
     CareContractError,
     verify_care_contract,
 )
-from windops_backend.benchmarks.care.importer import (
+from windops_backend.benchmarks.care.import_artifacts import (
     SOURCE_CONTRACT_URI,
     TRUTH_ACCESS_SCOPE,
     _artifact_reference,
@@ -660,6 +660,293 @@ def _enforce_import_resources(
     return {**actual, "limits_passed": True, "violations": []}
 
 
+@dataclass(frozen=True, slots=True)
+class _EventImporter:
+    """Process a single event without owning job progress or checkpoint recovery."""
+
+    source_manifest: Mapping[str, Any]
+    quality_contract: Mapping[str, Any]
+    contract: _FullScaleContract
+    dataset_root: Path
+    output_root: Path
+    layout: CareObjectStorageLayout
+    artifact_store: ImmutableArtifactStore | None
+    resource_limits: FullScaleResourceLimits
+
+    def _publish_quality(
+        self,
+        farm_contract: _FarmContract,
+        event_id: int,
+        event_dir: Path,
+        source_before: str,
+        audit: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        source_quality_hash = str(audit["quality_report_sha256"])
+        mask_payload = {
+            "schema_version": "care-v6-quality-mask-artifact-v1",
+            "dataset_id": DATASET_ID,
+            "dataset_version": DATASET_VERSION,
+            "farm": farm_contract.farm,
+            "event_id": event_id,
+            "source_event_file_sha256": source_before,
+            "source_quality_report_sha256": source_quality_hash,
+            "quality_rule_version": QUALITY_RULE_VERSION,
+            "raw_values_modified": False,
+            "mask_count": len(audit["quality_mask_ranges"]),
+            "quality_mask_ranges": audit["quality_mask_ranges"],
+            "license": _license(
+                self.contract,
+                artifact_type="quality-mask",
+                changes_made=(
+                    "Extracted sparse quality findings into a separate mask; all "
+                    "source values remain unchanged in the full standard artifact."
+                ),
+                source_artifact_sha256=source_before,
+            ),
+        }
+        _, mask_reference = _publish_json(
+            output_root=self.output_root,
+            local_path=event_dir / "quality-mask.json",
+            payload=mask_payload,
+            object_key_prefix=(
+                f"{self.layout.quality_prefix}/farm={farm_contract.farm}/event={event_id}/quality-mask"
+            ),
+            artifact_store=self.artifact_store,
+        )
+        report_payload = {
+            key: item
+            for key, item in audit.items()
+            if key not in {"quality_mask_ranges", "quality_report_sha256"}
+        }
+        report_payload.update(
+            {
+                "schema_version": "care-v6-quality-report-artifact-v1",
+                "source_quality_report_sha256": source_quality_hash,
+                "quality_mask_reference": mask_reference,
+                "license": _license(
+                    self.contract,
+                    artifact_type="quality-report",
+                    changes_made=(
+                        "Computed deterministic full-signal quality summaries and "
+                        "published sparse findings as a separate mask."
+                    ),
+                    source_artifact_sha256=source_before,
+                ),
+            }
+        )
+        _, report_reference = _publish_json(
+            output_root=self.output_root,
+            local_path=event_dir / "quality-report.json",
+            payload=report_payload,
+            object_key_prefix=(
+                f"{self.layout.quality_prefix}/farm={farm_contract.farm}/event={event_id}/quality-report"
+            ),
+            artifact_store=self.artifact_store,
+        )
+        return {
+            "source_quality_report_sha256": source_quality_hash,
+            "feature_summary_count": len(audit["feature_summaries"]),
+            "mask_count": len(audit["quality_mask_ranges"]),
+            "report": report_reference,
+            "mask": mask_reference,
+        }
+
+    def _publish_restricted_truth(
+        self,
+        farm_contract: _FarmContract,
+        event_id: int,
+        event_dir: Path,
+        source_before: str,
+        source_event: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        truth_payload = {
+            "schema_version": "care-v6-restricted-event-truth-v1",
+            "dataset_id": DATASET_ID,
+            "dataset_version": DATASET_VERSION,
+            "farm": farm_contract.farm,
+            "event_id": event_id,
+            "source_asset_id": source_event["source_asset_id"],
+            "access_scope": TRUTH_ACCESS_SCOPE,
+            "model_input_allowed": False,
+            "event_label": source_event["event_label"],
+            "event_start": source_event["event_start"],
+            "event_end": source_event["event_end"],
+            "event_start_id": source_event["event_start_id"],
+            "event_end_id": source_event["event_end_id"],
+            "event_description": source_event["event_description"],
+            "source_event_file_sha256": source_before,
+            "license": _license(
+                self.contract,
+                artifact_type="restricted-evaluation-truth",
+                changes_made=(
+                    "Copied event truth into an evaluation-only artifact kept apart "
+                    "from full Parquet, training, calibration, and predictions."
+                ),
+                source_artifact_sha256=source_before,
+            ),
+        }
+        _, truth_reference = _publish_json(
+            output_root=self.output_root,
+            local_path=event_dir / "restricted-truth.json",
+            payload=truth_payload,
+            object_key_prefix=(
+                f"{self.layout.quality_prefix}/restricted-truth/farm={farm_contract.farm}/event={event_id}/truth"
+            ),
+            artifact_store=self.artifact_store,
+        )
+        return truth_reference
+
+    def import_event(
+        self,
+        farm_contract: _FarmContract,
+        source_event: Mapping[str, Any],
+        event_id: int,
+        summary_path: Path,
+    ) -> dict[str, Any]:
+        source_path = (self.dataset_root / str(source_event["relative_path"])).resolve(strict=True)
+        if not source_path.is_relative_to(self.dataset_root):
+            raise CareFullScaleError("full-scale event escaped the dataset root")
+        source_before = _sha256_file(source_path)
+        if source_before != source_event["file_sha256"]:
+            raise CareFullScaleError(f"event {event_id} differs from the manifest")
+        parquet = convert_care_csv_to_parquet(
+            source_path,
+            self.output_root,
+            job_id=f"care-v6-{farm_contract.farm.lower()}-{event_id}-full",
+            farm=farm_contract.farm,
+            event_id=event_id,
+            artifact_store=self.artifact_store,
+            object_layout=self.layout,
+            expected_source_sha256=source_before,
+            source_dataset_sha256=self.contract.source_dataset_sha256,
+            selected_columns=farm_contract.selected_columns,
+            model_input_columns=farm_contract.model_input_columns,
+            csv_block_size_bytes=self.resource_limits.csv_block_size_bytes,
+        )
+        parquet_manifest = json.loads(parquet.manifest_path.read_text(encoding="utf-8"))
+        if (
+            parquet.row_count != int(source_event["row_count"])
+            or tuple(parquet_manifest["columns"]) != farm_contract.selected_columns
+            or tuple(parquet_manifest["model_input_columns"]) != farm_contract.model_input_columns
+        ):
+            raise CareFullScaleError(f"event {event_id} Parquet identity is inconsistent")
+
+        if not trim_process_resident_memory():
+            raise CareFullScaleError("full-scale worker could not trim released resident memory")
+
+        audit, quality_resources = _audit_with_process_resources(
+            self.source_manifest,
+            self.quality_contract,
+            self.dataset_root,
+            event_id,
+        )
+        if (
+            int(audit["row_count"]) != int(source_event["row_count"])
+            or audit["split_counts"] != source_event["split_counts"]
+            or len(audit["feature_summaries"]) != len(farm_contract.mappings)
+        ):
+            raise CareFullScaleError(f"event {event_id} quality identity is inconsistent")
+        event_dir = (
+            self.output_root
+            / DATASET_ID
+            / DATASET_VERSION
+            / "quality"
+            / f"farm={farm_contract.farm}"
+            / f"event={event_id}"
+        )
+        quality = self._publish_quality(farm_contract, event_id, event_dir, source_before, audit)
+        truth_reference = self._publish_restricted_truth(
+            farm_contract, event_id, event_dir, source_before, source_event
+        )
+        if _sha256_file(source_path) != source_before:
+            raise CareFullScaleError(f"event {event_id} source changed during import")
+        source_file = _source_file_record(
+            self.source_manifest,
+            str(source_event["relative_path"]),
+        )
+        parquet_manifest_hash = _sha256_file(parquet.manifest_path)
+        event_payload = {
+            "schema_version": FULL_SCALE_EVENT_SCHEMA_VERSION,
+            "dataset_id": DATASET_ID,
+            "dataset_version": DATASET_VERSION,
+            "farm": farm_contract.farm,
+            "event_id": event_id,
+            "source_asset_id": source_event["source_asset_id"],
+            "logical_asset_id": (f"CARE-{farm_contract.farm}-{source_event['source_asset_id']}"),
+            "source_relative_path": source_event["relative_path"],
+            "source_size_bytes": source_file["size_bytes"],
+            "source_file_sha256": source_before,
+            "source_schema_sha256": source_event["schema_sha256"],
+            "row_count": source_event["row_count"],
+            "source_row_id_min": source_event["source_row_id_min"],
+            "source_row_id_max": source_event["source_row_id_max"],
+            "split_counts": source_event["split_counts"],
+            "signal_column_count": len(farm_contract.mappings),
+            "model_input_count": len(farm_contract.model_input_columns),
+            "parquet": {
+                "data": _artifact_reference(
+                    output_root=self.output_root,
+                    path=parquet.local_path,
+                    artifact_uri=parquet.artifact_uri,
+                    file_sha256=parquet.content_sha256,
+                ),
+                "manifest": _artifact_reference(
+                    output_root=self.output_root,
+                    path=parquet.manifest_path,
+                    artifact_uri=parquet.manifest_path.resolve().as_uri(),
+                    file_sha256=parquet_manifest_hash,
+                    document_sha256=str(parquet_manifest["manifest_sha256"]),
+                ),
+                "schema_sha256": parquet.schema_sha256,
+                "row_group_count": parquet.row_group_count,
+                "column_count": len(farm_contract.selected_columns),
+            },
+            "quality": quality,
+            "restricted_truth": {
+                "access_scope": TRUTH_ACCESS_SCOPE,
+                "artifact": truth_reference,
+            },
+            "resource_stats": {
+                "parquet": {
+                    "elapsed_seconds": parquet.elapsed_seconds,
+                    "peak_record_batch_bytes": parquet.peak_record_batch_bytes,
+                    "peak_arrow_allocated_bytes": parquet.peak_arrow_allocated_bytes,
+                    "rows_per_second": (
+                        parquet.row_count / parquet.elapsed_seconds
+                        if parquet.elapsed_seconds > 0
+                        else 0.0
+                    ),
+                },
+                "quality": quality_resources,
+            },
+            "source_unchanged": True,
+            "license": _license(
+                self.contract,
+                artifact_type="full-scale-event-summary",
+                changes_made=(
+                    "Recorded immutable full-signal Parquet, quality, and isolated "
+                    "truth references for one event without modifying the source."
+                ),
+                source_artifact_sha256=source_before,
+            ),
+        }
+        event_document = {
+            **event_payload,
+            "document_sha256": _canonical_hash(event_payload),
+        }
+        content = (
+            json.dumps(event_document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        ).encode("utf-8")
+        _write_immutable_bytes(summary_path, content)
+        _verify_event_summary(
+            event_document,
+            output_root=self.output_root,
+            source_event=source_event,
+            farm_contract=farm_contract,
+        )
+        return event_document
+
+
 def build_full_scale_import(
     source_manifest: Mapping[str, Any],
     quality_contract: Mapping[str, Any],
@@ -741,6 +1028,16 @@ def build_full_scale_import(
     event_summaries: list[Mapping[str, Any]] = []
     mapping_references: dict[str, Mapping[str, Any]] = {}
     newly_completed = 0
+    importer = _EventImporter(
+        source_manifest=source_manifest,
+        quality_contract=quality_contract,
+        contract=contract,
+        dataset_root=dataset_root,
+        output_root=output_root,
+        layout=layout,
+        artifact_store=artifact_store,
+        resource_limits=resource_limits,
+    )
     try:
         for farm_contract in contract.farms:
             semantic_by_column = {
@@ -819,253 +1116,10 @@ def build_full_scale_import(
                     )
                     continue
 
-                source_path = (dataset_root / str(source_event["relative_path"])).resolve(
-                    strict=True
+                event_document = importer.import_event(
+                    farm_contract, source_event, event_id, summary_path
                 )
-                if not source_path.is_relative_to(dataset_root):
-                    raise CareFullScaleError("full-scale event escaped the dataset root")
-                source_before = _sha256_file(source_path)
-                if source_before != source_event["file_sha256"]:
-                    raise CareFullScaleError(f"event {event_id} differs from the manifest")
-                parquet = convert_care_csv_to_parquet(
-                    source_path,
-                    output_root,
-                    job_id=f"care-v6-{farm_contract.farm.lower()}-{event_id}-full",
-                    farm=farm_contract.farm,
-                    event_id=event_id,
-                    artifact_store=artifact_store,
-                    object_layout=layout,
-                    expected_source_sha256=source_before,
-                    source_dataset_sha256=contract.source_dataset_sha256,
-                    selected_columns=farm_contract.selected_columns,
-                    model_input_columns=farm_contract.model_input_columns,
-                    csv_block_size_bytes=resource_limits.csv_block_size_bytes,
-                )
-                parquet_manifest = json.loads(parquet.manifest_path.read_text(encoding="utf-8"))
-                if (
-                    parquet.row_count != int(source_event["row_count"])
-                    or tuple(parquet_manifest["columns"]) != farm_contract.selected_columns
-                    or tuple(parquet_manifest["model_input_columns"])
-                    != farm_contract.model_input_columns
-                ):
-                    raise CareFullScaleError(f"event {event_id} Parquet identity is inconsistent")
-
-                if not trim_process_resident_memory():
-                    raise CareFullScaleError(
-                        "full-scale worker could not trim released resident memory"
-                    )
-
-                audit, quality_resources = _audit_with_process_resources(
-                    source_manifest,
-                    quality_contract,
-                    dataset_root,
-                    event_id,
-                )
-                if (
-                    int(audit["row_count"]) != int(source_event["row_count"])
-                    or audit["split_counts"] != source_event["split_counts"]
-                    or len(audit["feature_summaries"]) != len(farm_contract.mappings)
-                ):
-                    raise CareFullScaleError(f"event {event_id} quality identity is inconsistent")
-                event_dir = (
-                    output_root
-                    / DATASET_ID
-                    / DATASET_VERSION
-                    / "quality"
-                    / f"farm={farm_contract.farm}"
-                    / f"event={event_id}"
-                )
-                source_quality_hash = str(audit["quality_report_sha256"])
-                mask_payload = {
-                    "schema_version": "care-v6-quality-mask-artifact-v1",
-                    "dataset_id": DATASET_ID,
-                    "dataset_version": DATASET_VERSION,
-                    "farm": farm_contract.farm,
-                    "event_id": event_id,
-                    "source_event_file_sha256": source_before,
-                    "source_quality_report_sha256": source_quality_hash,
-                    "quality_rule_version": QUALITY_RULE_VERSION,
-                    "raw_values_modified": False,
-                    "mask_count": len(audit["quality_mask_ranges"]),
-                    "quality_mask_ranges": audit["quality_mask_ranges"],
-                    "license": _license(
-                        contract,
-                        artifact_type="quality-mask",
-                        changes_made=(
-                            "Extracted sparse quality findings into a separate mask; all "
-                            "source values remain unchanged in the full standard artifact."
-                        ),
-                        source_artifact_sha256=source_before,
-                    ),
-                }
-                _, mask_reference = _publish_json(
-                    output_root=output_root,
-                    local_path=event_dir / "quality-mask.json",
-                    payload=mask_payload,
-                    object_key_prefix=(
-                        f"{layout.quality_prefix}/farm={farm_contract.farm}/event={event_id}/quality-mask"
-                    ),
-                    artifact_store=artifact_store,
-                )
-                report_payload = {
-                    key: item
-                    for key, item in audit.items()
-                    if key not in {"quality_mask_ranges", "quality_report_sha256"}
-                }
-                report_payload.update(
-                    {
-                        "schema_version": "care-v6-quality-report-artifact-v1",
-                        "source_quality_report_sha256": source_quality_hash,
-                        "quality_mask_reference": mask_reference,
-                        "license": _license(
-                            contract,
-                            artifact_type="quality-report",
-                            changes_made=(
-                                "Computed deterministic full-signal quality summaries and "
-                                "published sparse findings as a separate mask."
-                            ),
-                            source_artifact_sha256=source_before,
-                        ),
-                    }
-                )
-                _, report_reference = _publish_json(
-                    output_root=output_root,
-                    local_path=event_dir / "quality-report.json",
-                    payload=report_payload,
-                    object_key_prefix=(
-                        f"{layout.quality_prefix}/farm={farm_contract.farm}/event={event_id}/quality-report"
-                    ),
-                    artifact_store=artifact_store,
-                )
-                truth_payload = {
-                    "schema_version": "care-v6-restricted-event-truth-v1",
-                    "dataset_id": DATASET_ID,
-                    "dataset_version": DATASET_VERSION,
-                    "farm": farm_contract.farm,
-                    "event_id": event_id,
-                    "source_asset_id": source_event["source_asset_id"],
-                    "access_scope": TRUTH_ACCESS_SCOPE,
-                    "model_input_allowed": False,
-                    "event_label": source_event["event_label"],
-                    "event_start": source_event["event_start"],
-                    "event_end": source_event["event_end"],
-                    "event_start_id": source_event["event_start_id"],
-                    "event_end_id": source_event["event_end_id"],
-                    "event_description": source_event["event_description"],
-                    "source_event_file_sha256": source_before,
-                    "license": _license(
-                        contract,
-                        artifact_type="restricted-evaluation-truth",
-                        changes_made=(
-                            "Copied event truth into an evaluation-only artifact kept apart "
-                            "from full Parquet, training, calibration, and predictions."
-                        ),
-                        source_artifact_sha256=source_before,
-                    ),
-                }
-                _, truth_reference = _publish_json(
-                    output_root=output_root,
-                    local_path=event_dir / "restricted-truth.json",
-                    payload=truth_payload,
-                    object_key_prefix=(
-                        f"{layout.quality_prefix}/restricted-truth/farm={farm_contract.farm}/event={event_id}/truth"
-                    ),
-                    artifact_store=artifact_store,
-                )
-                if _sha256_file(source_path) != source_before:
-                    raise CareFullScaleError(f"event {event_id} source changed during import")
-                source_file = _source_file_record(
-                    source_manifest,
-                    str(source_event["relative_path"]),
-                )
-                parquet_manifest_hash = _sha256_file(parquet.manifest_path)
-                event_payload = {
-                    "schema_version": FULL_SCALE_EVENT_SCHEMA_VERSION,
-                    "dataset_id": DATASET_ID,
-                    "dataset_version": DATASET_VERSION,
-                    "farm": farm_contract.farm,
-                    "event_id": event_id,
-                    "source_asset_id": source_event["source_asset_id"],
-                    "logical_asset_id": (
-                        f"CARE-{farm_contract.farm}-{source_event['source_asset_id']}"
-                    ),
-                    "source_relative_path": source_event["relative_path"],
-                    "source_size_bytes": source_file["size_bytes"],
-                    "source_file_sha256": source_before,
-                    "source_schema_sha256": source_event["schema_sha256"],
-                    "row_count": source_event["row_count"],
-                    "source_row_id_min": source_event["source_row_id_min"],
-                    "source_row_id_max": source_event["source_row_id_max"],
-                    "split_counts": source_event["split_counts"],
-                    "signal_column_count": len(farm_contract.mappings),
-                    "model_input_count": len(farm_contract.model_input_columns),
-                    "parquet": {
-                        "data": _artifact_reference(
-                            output_root=output_root,
-                            path=parquet.local_path,
-                            artifact_uri=parquet.artifact_uri,
-                            file_sha256=parquet.content_sha256,
-                        ),
-                        "manifest": _artifact_reference(
-                            output_root=output_root,
-                            path=parquet.manifest_path,
-                            artifact_uri=parquet.manifest_path.resolve().as_uri(),
-                            file_sha256=parquet_manifest_hash,
-                            document_sha256=str(parquet_manifest["manifest_sha256"]),
-                        ),
-                        "schema_sha256": parquet.schema_sha256,
-                        "row_group_count": parquet.row_group_count,
-                        "column_count": len(farm_contract.selected_columns),
-                    },
-                    "quality": {
-                        "source_quality_report_sha256": source_quality_hash,
-                        "feature_summary_count": len(audit["feature_summaries"]),
-                        "mask_count": len(audit["quality_mask_ranges"]),
-                        "report": report_reference,
-                        "mask": mask_reference,
-                    },
-                    "restricted_truth": {
-                        "access_scope": TRUTH_ACCESS_SCOPE,
-                        "artifact": truth_reference,
-                    },
-                    "resource_stats": {
-                        "parquet": {
-                            "elapsed_seconds": parquet.elapsed_seconds,
-                            "peak_record_batch_bytes": parquet.peak_record_batch_bytes,
-                            "peak_arrow_allocated_bytes": parquet.peak_arrow_allocated_bytes,
-                            "rows_per_second": (
-                                parquet.row_count / parquet.elapsed_seconds
-                                if parquet.elapsed_seconds > 0
-                                else 0.0
-                            ),
-                        },
-                        "quality": quality_resources,
-                    },
-                    "source_unchanged": True,
-                    "license": _license(
-                        contract,
-                        artifact_type="full-scale-event-summary",
-                        changes_made=(
-                            "Recorded immutable full-signal Parquet, quality, and isolated "
-                            "truth references for one event without modifying the source."
-                        ),
-                        source_artifact_sha256=source_before,
-                    ),
-                }
-                event_document = {
-                    **event_payload,
-                    "document_sha256": _canonical_hash(event_payload),
-                }
-                content = (
-                    json.dumps(event_document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-                ).encode("utf-8")
-                _write_immutable_bytes(summary_path, content)
-                _verify_event_summary(
-                    event_document,
-                    output_root=output_root,
-                    source_event=source_event,
-                    farm_contract=farm_contract,
-                )
+                parquet_stats = event_document["resource_stats"]["parquet"]
                 event_summaries.append(event_document)
                 newly_completed += 1
                 if not trim_process_resident_memory():
@@ -1079,8 +1133,10 @@ def build_full_scale_import(
                     checkpoint_path=str(summary_path),
                     resource_stats={
                         "completed_event_count": len(event_summaries),
-                        "last_peak_record_batch_bytes": parquet.peak_record_batch_bytes,
-                        "last_peak_arrow_allocated_bytes": parquet.peak_arrow_allocated_bytes,
+                        "last_peak_record_batch_bytes": parquet_stats["peak_record_batch_bytes"],
+                        "last_peak_arrow_allocated_bytes": parquet_stats[
+                            "peak_arrow_allocated_bytes"
+                        ],
                     },
                 )
                 if stop_after_events is not None and newly_completed >= stop_after_events:

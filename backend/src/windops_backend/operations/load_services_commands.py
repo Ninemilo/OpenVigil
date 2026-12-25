@@ -25,7 +25,7 @@ from windops_backend.operations.load_resources import (
     ResourceObservationError,
     register_process,
 )
-from windops_backend.operations.load_services_processes import (
+from windops_backend.operations.load_services_containment import (
     ProcessControlError,
     TrustedLaunch,
     _finish_despite_cancellation,

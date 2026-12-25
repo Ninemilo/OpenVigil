@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib
 import inspect
 import json
@@ -226,3 +227,52 @@ def test_truth_is_opened_only_after_all_verified_predictions_are_published(
     assert sorted(reads) == sorted(int(event["event_id"]) for event in imported.manifest["events"])
     assert len(reads) == EXPECTED.event_count
     assert completed.manifest["summary"]["prediction_point_count"] == 18
+
+
+@pytest.mark.parametrize(
+    ("run", "event_ids", "error"),
+    [
+        (None, [1], "fold artifact identity"),
+        ({"generalization_protocol": "within-farm-leave-one-turbine-out-v1"}, None, "fold event"),
+        (
+            {"generalization_protocol": "within-farm-leave-one-turbine-out-v1"},
+            ["invalid"],
+            "fold event",
+        ),
+    ],
+)
+def test_fold_rejects_malformed_report_fields(
+    tmp_path: Path, run: object, event_ids: object, error: str
+) -> None:
+    policy = fullscale_evaluation_inputs._quality_mask_policy(["speed"])
+    fold: dict[str, Any] = {
+        "schema_version": fullscale_evaluation_evidence.FULL_SCALE_FOLD_SCHEMA_VERSION,
+        "farm": "A",
+        "held_out_asset_id": "1",
+        "model_package_sha256": "a" * 64,
+        "prediction_freeze_sha256": "b" * 64,
+        "truth_read_after_prediction_freeze": True,
+        "quality_mask_policy": policy,
+        "fold_profile": {"held_out_asset_id": "1"},
+        "evaluation": {"run": run},
+    }
+    fold["document_sha256"] = fullscale._canonical_hash(fold)
+    body = json.dumps(fold).encode()
+    (tmp_path / "fold.json").write_bytes(body)
+    reference = {
+        "local_relative_path": "fold.json",
+        "file_sha256": hashlib.sha256(body).hexdigest(),
+    }
+
+    with pytest.raises(fullscale_import.CareFullScaleError, match=error):
+        fullscale_evaluation_evidence._verify_fold_artifacts(
+            output_root=tmp_path,
+            folds=[(reference, {"event_ids": event_ids})],
+            freeze_hash="b" * 64,
+            loaded_model_packages={
+                "A": {"model_package_sha256": "a" * 64, "quality_mask_policy": policy}
+            },
+            expected_profiles={("A", "1"): fold["fold_profile"]},
+            verified_prediction_by_event={},
+            expected_event_ids={1},
+        )

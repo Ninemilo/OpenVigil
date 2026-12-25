@@ -8,13 +8,11 @@ import hashlib
 import json
 import os
 from collections import Counter
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, inspect, null, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
@@ -32,222 +30,34 @@ from windops_backend.models import (
     ScadaSample,
     Turbine,
 )
-from windops_backend.operations.load_contracts import nearest_rank
+from windops_backend.operations import alarm_pilot_contracts as _contracts
+from windops_backend.operations.alarm_pilot_contracts import _parse_pilot_document
+from windops_backend.operations.alarm_pilot_metrics import ExpertMissions as ExpertMissions
+from windops_backend.operations.alarm_pilot_metrics import (
+    _duplicate_events,
+    _expert_missions,
+    _expert_pair_agreement,
+    _shift_report,
+)
 from windops_backend.operations.report_io import write_new_json
 from windops_backend.services.alarm_grouping import as_utc
 
-Mode = Literal["off", "shadow", "grouped"]
-MissionOrder = Literal["mission_created_at", "source_observed_at"]
-AckState = Literal["confirmed", "after_cutoff", "missing", "invalid"]
-GroupReason = Literal[
-    "new_group",
-    "within_window",
-    "late_within_window",
-    "closed_group_evidence",
-    "late_unassigned",
-    "unit_mismatch",
-]
-Token = Annotated[str, Field(min_length=1, max_length=128)]
-Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-MAX_COHORT = 10_000
-
-
-class PilotDocument(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-def _parse_pilot_document[T: PilotDocument](document_type: type[T], raw: bytes) -> T:
-    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        fields: dict[str, object] = {}
-        for name, value in pairs:
-            if name in fields:
-                raise ValueError("duplicate alarm pilot JSON field")
-            fields[name] = value
-        return fields
-
-    # Preserve Pydantic's JSON validation for the original bytes after checking key uniqueness.
-    try:
-        json.loads(raw, object_pairs_hook=unique_fields)
-    except RecursionError as exc:
-        raise ValueError("alarm pilot JSON is too deeply nested") from exc
-    return document_type.model_validate_json(raw)
-
-
-class Shift(PilotDocument):
-    name: Token
-    start: AwareDatetime
-    end: AwareDatetime
-
-
-class Cohort(PilotDocument):
-    schema_version: Literal[1]
-    turbine_id: Token
-    source_event_ids: tuple[Token, ...] = Field(min_length=1, max_length=MAX_COHORT)
-    as_of: AwareDatetime
-    shifts: tuple[Shift, ...] = Field(min_length=1, max_length=100)
-    expert_episodes: dict[Token, Token] = Field(default_factory=dict, max_length=MAX_COHORT)
-
-    @model_validator(mode="after")
-    def validate_cohort(self) -> Cohort:
-        source_ids = set(self.source_event_ids)
-        if len(source_ids) != len(self.source_event_ids):
-            raise ValueError("source event IDs must be unique")
-        if not self.expert_episodes.keys() <= source_ids:
-            raise ValueError("expert labels must refer to source events in the cohort")
-        if len({shift.name for shift in self.shifts}) != len(self.shifts):
-            raise ValueError("shift names must be unique")
-        previous_end: datetime | None = None
-        for shift in self.shifts:
-            if shift.start >= shift.end or shift.end > self.as_of:
-                raise ValueError("shifts must have positive duration and end by the cutoff")
-            if previous_end is not None and shift.start < previous_end:
-                raise ValueError("shifts must be ordered and must not overlap")
-            previous_end = shift.end
-        return self
-
-
-class FrozenRuleIdentity(PilotDocument):
-    version: Token
-    unit: Token
-    sha256: Hash
-
-
-class ReceiptEvidence(PilotDocument):
-    payload_sha256: Hash
-    observed_at: AwareDatetime
-    received_at: AwareDatetime | None = None
-    disposition: Literal["accepted", "quarantined"]
-    alarm_id: Token | None = None
-    mission_id: Token | None = None
-    mission_created_at: AwareDatetime | None = None
-    group_primary_event_id: Token | None = None
-    group_reason: GroupReason | None = None
-    frozen_rule: FrozenRuleIdentity | None = None
-    acknowledgement: AckState = "missing"
-    first_acknowledged_at: AwareDatetime | None = None
-    acknowledgement_recorded_at: AwareDatetime | None = None
-
-    @model_validator(mode="after")
-    def validate_evidence(self) -> ReceiptEvidence:
-        if (self.acknowledgement == "confirmed") != (self.first_acknowledged_at is not None):
-            raise ValueError("only confirmed evidence has an acknowledgement timestamp")
-        if self.acknowledgement_recorded_at is not None and self.acknowledgement != "confirmed":
-            raise ValueError("only confirmed evidence includes the audit recording timestamp")
-        if self.mission_created_at is not None and self.mission_id is None:
-            raise ValueError("a Mission creation timestamp requires a Mission")
-        if self.alarm_id is None and (
-            self.mission_id is not None
-            or self.group_reason is not None
-            or self.group_primary_event_id is not None
-            or self.acknowledgement != "missing"
-        ):
-            raise ValueError("handling evidence requires an original alarm")
-        if self.disposition == "quarantined" and self.alarm_id is not None:
-            raise ValueError("quarantined receipts cannot have an alarm")
-        belongs = self.group_reason in {
-            "new_group",
-            "within_window",
-            "late_within_window",
-            "closed_group_evidence",
-        }
-        if belongs != (self.group_primary_event_id is not None):
-            raise ValueError("group membership and decision must agree")
-        if self.frozen_rule is not None and self.group_reason is None:
-            raise ValueError("frozen rule evidence requires a persisted grouping decision")
-        return self
-
-
-class PilotSnapshot(PilotDocument):
-    cohort: Cohort
-    mode: Mode
-    receipts: dict[Token, ReceiptEvidence] = Field(max_length=MAX_COHORT)
-
-    @model_validator(mode="after")
-    def validate_snapshot(self) -> PilotSnapshot:
-        if self.receipts.keys() != set(self.cohort.source_event_ids):
-            raise ValueError("archive must contain the complete source cohort")
-        missions = [receipt.mission_id for receipt in self.receipts.values() if receipt.mission_id]
-        if len(set(missions)) != len(missions):
-            raise ValueError("a Mission must have only one original alarm")
-        for event_id, receipt in self.receipts.items():
-            if receipt.received_at is not None and receipt.received_at > self.cohort.as_of:
-                raise ValueError("source receipt timestamp follows the snapshot cutoff")
-            if (
-                receipt.mission_created_at is not None
-                and receipt.mission_created_at > self.cohort.as_of
-            ):
-                raise ValueError("Mission creation timestamp follows the snapshot cutoff")
-            if (acknowledged := receipt.first_acknowledged_at) is not None and not (
-                max(receipt.observed_at, receipt.received_at or receipt.observed_at)
-                <= acknowledged
-                <= (receipt.acknowledgement_recorded_at or self.cohort.as_of)
-                <= self.cohort.as_of
-            ):
-                raise ValueError("confirmation timestamp is outside the valid interval")
-            if self.mode == "off" and receipt.group_reason is not None:
-                raise ValueError("an off snapshot cannot contain grouping decisions")
-            if self.mode != "off" and receipt.alarm_id is not None and receipt.group_reason is None:
-                raise ValueError("an enabled snapshot must record each alarm grouping decision")
-            if (primary_id := receipt.group_primary_event_id) is not None:
-                primary = self.receipts.get(primary_id)
-                if primary is None or primary.group_primary_event_id != primary_id:
-                    raise ValueError(f"group primary for {event_id} must be present in the cohort")
-                if primary.frozen_rule != receipt.frozen_rule:
-                    raise ValueError(
-                        "group members must share their primary's frozen rule identity"
-                    )
-        return self
-
-
-class PendingState(PilotDocument):
-    mode: Mode
-    archive_sha256: Hash
-    standalone_alarm_ids: tuple[Token, ...] = Field(max_length=MAX_COHORT)
-    group_ids: tuple[Token, ...] = Field(max_length=MAX_COHORT)
-    shadow_group_ids: tuple[Token, ...] | None = Field(default=None, max_length=MAX_COHORT)
-
-    @model_validator(mode="after")
-    def validate_state(self) -> PendingState:
-        if self.mode != "grouped" and self.group_ids:
-            raise ValueError("only grouped mode has actual pending groups")
-        if (self.mode == "shadow") != (self.shadow_group_ids is not None):
-            raise ValueError("only shadow mode must disclose projected pending groups")
-        for identifiers in (self.standalone_alarm_ids, self.group_ids, self.shadow_group_ids or ()):
-            if len(identifiers) != len(set(identifiers)):
-                raise ValueError("pending item IDs must be unique")
-        return self
-
-    def counts(self) -> dict[str, int | str | None]:
-        return {
-            "archive_sha256": self.archive_sha256,
-            "observed_pending_standalone_alarms": len(self.standalone_alarm_ids),
-            "observed_pending_groups": len(self.group_ids),
-            "shadow_projected_pending_groups": (
-                len(self.shadow_group_ids) if self.shadow_group_ids is not None else None
-            ),
-        }
-
-
-class ShiftEndCapture(PilotDocument):
-    name: Token
-    archive_as_of: AwareDatetime
-    baseline: PendingState
-    candidate: PendingState
-
-
-class ReviewedWorkload(PilotDocument):
-    schema_version: Literal[2]
-    turbine_id: Token
-    source_cohort_sha256: Hash
-    snapshot_sha256: dict[Mode, Hash] = Field(min_length=2, max_length=2)
-    shifts: tuple[ShiftEndCapture, ...] = Field(min_length=1, max_length=100)
-
-    @model_validator(mode="before")
-    @classmethod
-    def reject_unbound_capture(cls, data: Any) -> Any:
-        if isinstance(data, dict) and data.get("schema_version") == 1:
-            raise ValueError("reviewed shift workload v1 is unbound to paired snapshots")
-        return data
+MAX_COHORT = _contracts.MAX_COHORT
+AckState = _contracts.AckState
+Cohort = _contracts.Cohort
+FrozenRuleIdentity = _contracts.FrozenRuleIdentity
+GroupReason = _contracts.GroupReason
+Hash = _contracts.Hash
+MissionOrder = _contracts.MissionOrder
+Mode = _contracts.Mode
+PendingState = _contracts.PendingState
+PilotDocument = _contracts.PilotDocument
+PilotSnapshot = _contracts.PilotSnapshot
+ReceiptEvidence = _contracts.ReceiptEvidence
+ReviewedWorkload = _contracts.ReviewedWorkload
+Shift = _contracts.Shift
+ShiftEndCapture = _contracts.ShiftEndCapture
+Token = _contracts.Token
 
 
 def _batches[T](values: tuple[T, ...]) -> Iterator[tuple[T, ...]]:
@@ -524,196 +334,6 @@ async def read_archive(database_url: str, cohort: Cohort, mode: Mode) -> PilotSn
             return await _read_snapshot(session, cohort, mode)
     finally:
         await engine.dispose()
-
-
-def _handling_item(event_id: str, receipt: ReceiptEvidence, *, grouped: bool) -> bool:
-    if receipt.alarm_id is None:
-        return False
-    if not grouped:
-        return True
-    if receipt.group_primary_event_id is not None:
-        return receipt.group_primary_event_id == event_id
-    return receipt.group_reason != "late_unassigned"
-
-
-def _confirmation_summary(receipts: Iterable[ReceiptEvidence]) -> dict[str, Any]:
-    outcomes: Counter[str] = Counter()
-    durations: list[float] = []
-    for receipt in receipts:
-        outcomes[receipt.acknowledgement] += 1
-        if receipt.first_acknowledged_at is not None:
-            durations.append((receipt.first_acknowledged_at - receipt.observed_at).total_seconds())
-    return {
-        "observations": outcomes.total(),
-        "confirmed": outcomes["confirmed"],
-        "after_cutoff": outcomes["after_cutoff"],
-        "missing": outcomes["missing"],
-        "invalid": outcomes["invalid"],
-        "p50_seconds": nearest_rank(durations, 0.5) if durations else None,
-        "p95_seconds": nearest_rank(durations, 0.95) if durations else None,
-    }
-
-
-def _same_episode_pairs[K](counts: Counter[K]) -> int:
-    return sum(count * (count - 1) // 2 for count in counts.values())
-
-
-def _expert_pair_agreement(snapshot: PilotSnapshot, *, grouped: bool) -> dict[str, int] | None:
-    if not snapshot.cohort.expert_episodes:
-        return None
-    candidate: Counter[str] = Counter()
-    expert: Counter[str] = Counter()
-    overlap: Counter[tuple[str, str]] = Counter()
-    eligible = 0
-    for event_id, receipt in snapshot.receipts.items():
-        if receipt.alarm_id is None:
-            continue
-        eligible += 1
-        if (label := snapshot.cohort.expert_episodes.get(event_id)) is None:
-            continue
-        predicted = (receipt.group_primary_event_id if grouped else None) or event_id
-        candidate[predicted] += 1
-        expert[label] += 1
-        overlap[(predicted, label)] += 1
-    correct_merges = _same_episode_pairs(overlap)
-    return {
-        "eligible_alarm_members": eligible,
-        "expert_labeled_alarm_members": expert.total(),
-        "expert_labeled_without_alarm": len(snapshot.cohort.expert_episodes) - expert.total(),
-        "candidate_merged_pairs": _same_episode_pairs(candidate),
-        "expert_same_episode_pairs": _same_episode_pairs(expert),
-        "false_merge_pairs": _same_episode_pairs(candidate) - correct_merges,
-        "missed_merge_pairs": _same_episode_pairs(expert) - correct_merges,
-    }
-
-
-def _ordered_mission_events(
-    snapshot: PilotSnapshot, event_ids: Iterable[str]
-) -> tuple[list[str], MissionOrder]:
-    selected = tuple(event_ids)
-    have_created_times = all(
-        snapshot.receipts[event_id].mission_created_at is not None for event_id in selected
-    )
-    order: MissionOrder = "mission_created_at" if have_created_times else "source_observed_at"
-
-    def first_mission_key(event_id: str) -> tuple[datetime, str]:
-        receipt = snapshot.receipts[event_id]
-        stamp = receipt.mission_created_at if have_created_times else None
-        return stamp or receipt.observed_at, event_id
-
-    return sorted(selected, key=first_mission_key), order
-
-
-def _duplicate_events(
-    snapshot: PilotSnapshot, candidate: PilotSnapshot
-) -> tuple[set[str], MissionOrder]:
-    primary_by_event = {
-        event_id: primary
-        for event_id, receipt in snapshot.receipts.items()
-        if receipt.mission_id is not None
-        and (primary := candidate.receipts[event_id].group_primary_event_id) is not None
-    }
-    ordered, order = _ordered_mission_events(snapshot, primary_by_event)
-    seen: set[str] = set()
-    duplicates: set[str] = set()
-    for event_id in ordered:
-        primary = primary_by_event[event_id]
-        if primary in seen:
-            duplicates.add(event_id)
-        seen.add(primary)
-    return duplicates, order
-
-
-@dataclass(frozen=True, slots=True)
-class ExpertMissions:
-    labeled: frozenset[str]
-    duplicates: frozenset[str]
-    order: MissionOrder
-
-    def summarize(self, events: set[str], missions: int) -> dict[str, Any]:
-        labeled = len(events & self.labeled)
-        duplicates = len(events & self.duplicates)
-        return {
-            "observed_missions": missions,
-            "expert_labeled_missions": labeled,
-            "unlabeled_missions": missions - labeled,
-            "duplicate_missions": duplicates,
-            "duplicate_mission_rate": duplicates / labeled if labeled else None,
-            "first_mission_order": self.order,
-        }
-
-
-def _expert_missions(snapshot: PilotSnapshot) -> ExpertMissions | None:
-    labels = snapshot.cohort.expert_episodes
-    if not labels:
-        return None
-    labeled = frozenset(
-        event_id
-        for event_id, receipt in snapshot.receipts.items()
-        if receipt.mission_id is not None and event_id in labels
-    )
-    ordered, order = _ordered_mission_events(snapshot, labeled)
-    seen: set[str] = set()
-    duplicates: set[str] = set()
-    for event_id in ordered:
-        episode = labels[event_id]
-        if episode in seen:
-            duplicates.add(event_id)
-        seen.add(episode)
-    return ExpertMissions(labeled, frozenset(duplicates), order)
-
-
-def _shift_report(
-    snapshot: PilotSnapshot,
-    duplicates: tuple[set[str], MissionOrder],
-    expert: ExpertMissions | None,
-    shift: Shift,
-) -> dict[str, Any]:
-    duplicate_events, duplicate_order = duplicates
-    selected = {
-        event_id: receipt
-        for event_id, receipt in snapshot.receipts.items()
-        if shift.start <= receipt.observed_at < shift.end
-    }
-    observed = [
-        receipt
-        for event_id, receipt in selected.items()
-        if _handling_item(event_id, receipt, grouped=snapshot.mode == "grouped")
-    ]
-    missions = sum(receipt.mission_id is not None for receipt in selected.values())
-    duplicate_count = len(selected.keys() & duplicate_events)
-    new_groups = sum(
-        receipt.group_primary_event_id == event_id for event_id, receipt in selected.items()
-    )
-    shadow_items = (
-        sum(
-            _handling_item(event_id, receipt, grouped=True)
-            for event_id, receipt in selected.items()
-        )
-        if snapshot.mode == "shadow"
-        else None
-    )
-    return {
-        "source_receipts": len(selected),
-        "quarantined_source_receipts": sum(
-            receipt.disposition == "quarantined" for receipt in selected.values()
-        ),
-        "raw_alarms": sum(receipt.alarm_id is not None for receipt in selected.values()),
-        "unassigned_late_alarms": sum(
-            receipt.group_reason == "late_unassigned" for receipt in selected.values()
-        ),
-        "observed_new_handling_items": len(observed),
-        "observed_new_groups": new_groups if snapshot.mode == "grouped" else 0,
-        "shadow_projected_new_groups": new_groups if snapshot.mode == "shadow" else None,
-        "shadow_projected_new_handling_items": shadow_items,
-        "observed_missions": missions,
-        "shadow_projected_new_missions": shadow_items,
-        "candidate_rule_duplicate_missions": duplicate_count,
-        "candidate_rule_duplicate_mission_rate": duplicate_count / missions if missions else None,
-        "candidate_rule_first_mission_order": duplicate_order,
-        "expert_mission_duplicates": expert.summarize(set(selected), missions) if expert else None,
-        "observed_first_confirmation": _confirmation_summary(observed),
-    }
 
 
 def _read_reviewed_workload(

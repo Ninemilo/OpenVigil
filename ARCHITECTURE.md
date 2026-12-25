@@ -84,6 +84,10 @@ TanStack Query owns production query lifecycle. Zustand and the demo workflow he
 
 The production homepage is backed by one aggregate endpoint, `/api/v1/dashboard`, while other workspaces use domain-specific collection/detail endpoints. Shared query-state components distinguish loading, empty, error, stale and successful results. Browser query-state contracts cover recovery and prohibit presenting failed queries as healthy zero values; current execution results must be recorded separately.
 
+`FieldTaskEvidence` selects the active task and renders its ledger. `use-field-evidence-sync.ts` owns the work-order session, offline queue, recovery and refresh lifecycle. Changing the selected task remounts the completion form by task and revision while keeping the recovery session alive. The form validates the evidence and `field-conflict-evidence.tsx` manages review of a conflicting original.
+
+The wind farm, SCADA and decision pages own selection and navigation. `use-wind-farm.ts` supplies the full fleet for totals while `wind-farm-model.ts` filters the views and projects configured coordinates. `scada-model.ts` builds time windows and combines history with live data for the same turbine. `use-decision-approval.ts` keeps drafts by decision, checks each action and submits the current Mission revision.
+
 ### 3.2 API adapters
 
 There are three frontend API patterns:
@@ -91,6 +95,8 @@ There are three frontend API patterns:
 1. Demo-only App Router handlers read fixtures or D1.
 2. Production domain adapters in `lib/production-adapters/` translate FastAPI snake_case envelopes into the existing UI contracts. Routes import their owning agent, workflow, knowledge, model, resource, telemetry or operational-view module; `lib/production-domain-adapter.ts` remains a compatibility re-export facade.
 3. `app/api/backend/[...path]/route.ts` delegates an already-authorized backend path to the common production gateway.
+
+`lib/production-runtime.ts` owns route policy, proxy sequencing and the public gateway exports. Under `lib/production-runtime/`, `config.ts` reads the current Worker context on each request, `delegation.ts` binds the authenticated identity to the request target and body, and `release.ts` checks upstream identity. The proxy reads release headers. The readiness probe reads the release from the JSON body.
 
 `lib/api-client.ts` provides typed GET/POST helpers, publishes authentication/authorization/backend/network failures, and retries a transport-failed POST once with the same idempotency key and body.
 
@@ -105,6 +111,7 @@ Production realtime uses `/api/v1/events/stream` Server-Sent Events. Event curso
 The backend package is `backend/src/windops_backend/`:
 
 - `main.py`: application/lifespan, middleware, error envelopes, metrics and router registration.
+- `config.py` runs environment checks in a defined order. Validation of identity, storage, model providers and release metadata shares the same settings entrypoint so invalid combinations keep a predictable first error.
 - `api/`: HTTP transport, authentication dependencies and response serialization.
 - `services/`: domain operations, idempotent commands, reports and integrations. Broad read/model services expose stable facade modules while contracts, queries, command transactions, inference and serialization live in bounded owner modules (`operational_*`, `benchmark_catalog_*`, `benchmark_metadata_*` and `model_*`).
 - `services/operational_maintenance.py` selects authorized work orders and loads the related records for each page. `operational_maintenance_rules.py` builds response rows without a database session. Both use the same resource requirements, status groups and readiness penalty.
@@ -117,7 +124,14 @@ The backend package is `backend/src/windops_backend/`:
 - `models.py` / `schemas.py`: explicit compatibility facades over bounded `model_*` SQLAlchemy owners and `schema_*` Pydantic owners; `storage.py` owns artifact/outbox storage adapters.
 - `workers.py` / `outbox.py`: Dramatiq actors, durable claims and relay.
 - `outbox_commands.py`: dependency-neutral command-row creation in the caller's transaction, shared by domain services without importing event processors. `agents/reasoning_contracts.py` and `services/knowledge_contracts.py` similarly separate shared review schemas and artifact limits from orchestration. Deployment identity verification consumes the narrow `HybridDeploymentSettings` protocol rather than importing the settings implementation.
+- `benchmarks/care/evaluation.py` orchestrates offline evaluation and publication. Training reads live in `evaluation_training.py`. Offline and online scoring share the model package validator and scorer in `evaluation_model.py`. The full-scale import job owns cancellation and checkpoint reuse. Its event importer publishes Parquet, quality evidence and restricted truth separately.
+- CARE file handling is shared through `import_artifacts.py`. The minimal import contract can be checked independently of registration. `pipeline_checkpoint.py` validates reusable Parquet chunks and `pipeline_probes.py` owns bounded scans. `quality_status.py` tracks consecutive observations within an event while `quality_contract.py` defines feature and unit semantics. `replay_run.py` owns the synthetic clock and lifecycle. `replay_samples.py` builds ingestion batches and advances acknowledged checkpoints. In final scoring, `scoring_event.py` controls access to restricted event truth. `scoring_metrics.py` computes aggregates from evaluated events and predictions.
 - `operations/`: backup, restore, release evidence, deployment policy and release smoke tools. `report_io.py` owns only byte-equivalent streaming hashes and atomic JSON output; each verifier retains its own policy, schema and error semantics.
+- `operations/alarm_pilot.py` reads snapshots and compares cohorts. `alarm_pilot_contracts.py` validates the inputs and `alarm_pilot_metrics.py` computes duplicate, expert agreement and shift metrics.
+- `operations/deployment_policy.py` loads manifests and coordinates the deployment checks. `deployment_resources.py` provides shared resource names and checked accessors. Network and workload rules live in `deployment_network.py` and `deployment_workloads.py`.
+- `operations/workflow_eval_case_scoring.py` scores one observation against the declared labels. Run-level cost, latency and quality summaries stay in `workflow_eval_scoring.py`. Expert review reads candidates using the same case parser. The `workflow_eval.py` entrypoint dispatches each post-run command separately and keeps worker launch and failure reporting independent of scoring.
+- `operations/load_transport.py` shares loopback validation, private logging and task cleanup across workload clients. `load_document_contracts.py` validates the upload and parsing contracts. `load_services.py` runs the requested workloads under one deadline and delegates report construction to `load_services_reporting.py`. Both load modes record host and package evidence through `load_environment.py`. The command and role runners share process tree management in `load_services_containment.py`. The stack manager checks resource ownership before and after sampling, delegating Docker output parsing to `load_services_container_stats.py`.
+- `operations/load_document_evidence.py` bounds database reads. `load_document_timeline.py` validates processing attempts and durations. `load_document_receipt.py` combines these results with the stored document, parse and embedding evidence.
 
 The API process never treats Neo4j as authoritative. PostgreSQL writes domain state and outbox rows transactionally; workers may rebuild graph projections from that source.
 

@@ -13,6 +13,41 @@ from windops_backend.alarm_grouping_contract import AlarmGroupingRule
 from windops_backend.enums import Environment
 from windops_backend.structural_provenance import deployment_identity
 
+_HUMAN_ROLES = frozenset(
+    {
+        "operations_manager",
+        "operations_approver",
+        "maintenance_reviewer",
+        "field_technician",
+    }
+)
+_EXAMPLE_SECRETS = frozenset({"", "windops", "change-me", "password"})
+
+
+def _validate_provider_url(url: str, provider: str) -> None:
+    parsed = urlparse(url)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"{provider} requires a credential-free HTTPS base URL")
+
+
+def _is_release_id(value: str) -> bool:
+    return (
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,127}", value) is not None
+        and value.lower() not in {"development", "unknown", "unreleased"}
+        and "replace" not in value.lower()
+    )
+
+
+def _is_image_digest(value: str) -> bool:
+    return re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None and value != "sha256:" + "0" * 64
+
 
 class TelemetryVariablePolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -295,80 +330,74 @@ class Settings(BaseSettings):
         # Optional for legacy deployments; a partial hybrid declaration is invalid.
         deployment_identity(self)
         if self.local_acceptance:
-            if self.environment is not Environment.DEVELOPMENT:
-                raise ValueError("local acceptance requires the development environment")
-            if (
-                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,127}", self.release_id) is None
-                or self.release_id.lower() in {"development", "unknown", "unreleased"}
-                or "replace" in self.release_id.lower()
-                or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", self.release_commit_sha) is None
-                or set(self.release_commit_sha) == {"0"}
-                or re.fullmatch(r"sha256:[0-9a-f]{64}", self.release_image_digest) is None
-                or self.release_image_digest == "sha256:" + "0" * 64
-            ):
-                raise ValueError("local acceptance requires complete immutable release identity")
-            secret = self.gateway_delegation_secret.get_secret_value()
-            if (
-                self.auth_mode != "sites_delegation"
-                or len(secret) < 48
-                or secret.startswith("dev-")
-                or "replace" in secret.lower()
-                or self.test_auth_bypass_enabled
-            ):
-                raise ValueError("local acceptance requires authenticated gateway delegation")
-            human_roles = {
-                "operations_manager",
-                "operations_approver",
-                "maintenance_reviewer",
-                "field_technician",
-            }
-            if (
-                not self.identity_role_mappings
-                or set(self.identity_role_mappings) != set(self.identity_scope_mappings)
-                or any(
-                    not subject.strip() or len(roles) != 1 or roles[0] not in human_roles
-                    for subject, roles in self.identity_role_mappings.items()
-                )
-                or {roles[0] for roles in self.identity_role_mappings.values()} != human_roles
-                or any(
-                    not (scope.turbine_ids or scope.wind_farm_ids or scope.tenant_ids)
-                    or scope.allow_global
-                    or "*" in scope.turbine_ids + scope.wind_farm_ids + scope.tenant_ids
-                    for scope in self.identity_scope_mappings.values()
-                )
-            ):
-                raise ValueError("local acceptance requires four separate, explicitly scoped roles")
+            self._validate_local_acceptance()
+        self._validate_providers()
+        self._validate_care_storage()
+        self._validate_runtime_limits()
+        if self.environment is Environment.PRODUCTION:
+            self._validate_production_runtime()
+            self._validate_production_network()
+            self._validate_production_storage()
+            self._validate_delegation()
+            self._validate_human_access()
+            self._validate_public_storage()
+            self._validate_telemetry_sources()
+            self._validate_eam()
+            self._validate_inference_targets()
+        return self
+
+    def _validate_local_acceptance(self) -> None:
+        if self.environment is not Environment.DEVELOPMENT:
+            raise ValueError("local acceptance requires the development environment")
+        if (
+            not _is_release_id(self.release_id)
+            or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", self.release_commit_sha) is None
+            or set(self.release_commit_sha) == {"0"}
+            or not _is_image_digest(self.release_image_digest)
+        ):
+            raise ValueError("local acceptance requires complete immutable release identity")
+        secret = self.gateway_delegation_secret.get_secret_value()
+        if (
+            self.auth_mode != "sites_delegation"
+            or len(secret) < 48
+            or secret.startswith("dev-")
+            or "replace" in secret.lower()
+            or self.test_auth_bypass_enabled
+        ):
+            raise ValueError("local acceptance requires authenticated gateway delegation")
+        if (
+            not self.identity_role_mappings
+            or set(self.identity_role_mappings) != set(self.identity_scope_mappings)
+            or any(
+                not subject.strip() or len(roles) != 1 or roles[0] not in _HUMAN_ROLES
+                for subject, roles in self.identity_role_mappings.items()
+            )
+            or {roles[0] for roles in self.identity_role_mappings.values()} != _HUMAN_ROLES
+            or any(
+                not (scope.turbine_ids or scope.wind_farm_ids or scope.tenant_ids)
+                or scope.allow_global
+                or "*" in scope.turbine_ids + scope.wind_farm_ids + scope.tenant_ids
+                for scope in self.identity_scope_mappings.values()
+            )
+        ):
+            raise ValueError("local acceptance requires four separate, explicitly scoped roles")
+
+    def _validate_providers(self) -> None:
         if self.embedding_api_base:
-            parsed_embedding = urlparse(self.embedding_api_base)
-            if (
-                parsed_embedding.scheme != "https"
-                or not parsed_embedding.hostname
-                or parsed_embedding.username is not None
-                or parsed_embedding.password is not None
-                or parsed_embedding.query
-                or parsed_embedding.fragment
-            ):
-                raise ValueError("embedding provider requires a credential-free HTTPS base URL")
+            _validate_provider_url(self.embedding_api_base, "embedding provider")
             if not self.embedding_api_key.get_secret_value().strip():
                 raise ValueError("embedding provider requires an explicit API key")
             if not self.embedding_model.strip():
                 raise ValueError("embedding provider requires an explicit model")
         if self.agent_mode == "litellm" and self.llm_provider != "default":
             model, base_url, api_key = self.reasoning_connection()
-            parsed = urlparse(base_url or "")
-            if (
-                parsed.scheme != "https"
-                or not parsed.hostname
-                or parsed.username is not None
-                or parsed.password is not None
-                or parsed.query
-                or parsed.fragment
-            ):
-                raise ValueError("selected LLM provider requires a credential-free HTTPS base URL")
+            _validate_provider_url(base_url or "", "selected LLM provider")
             if not model.removeprefix("openai/").strip():
                 raise ValueError("selected LLM provider requires an explicit model")
             if api_key is None or not api_key.get_secret_value().strip():
                 raise ValueError("selected LLM provider requires an API key")
+
+    def _validate_care_storage(self) -> None:
         care_prefixes = (
             self.minio_care_raw_prefix,
             self.minio_care_standard_prefix,
@@ -396,6 +425,8 @@ class Settings(BaseSettings):
             for prefix in care_prefixes
         ):
             raise ValueError("CARE benchmark object-storage prefixes must be distinct and safe")
+
+    def _validate_runtime_limits(self) -> None:
         if self.is_sqlite and self.environment is not Environment.TEST:
             raise ValueError("SQLite is test-only; development and production require PostgreSQL")
         if self.test_auth_bypass_enabled and self.environment is not Environment.TEST:
@@ -411,329 +442,321 @@ class Settings(BaseSettings):
                 raise ValueError("read audit Redis names must be bounded safe identifiers")
         if self.knowledge_graph_backend == "memory" and self.environment is not Environment.TEST:
             raise ValueError("the in-memory knowledge graph is test-only")
-        if self.environment is Environment.PRODUCTION:
-            if not self.database_url.startswith("postgresql+asyncpg://"):
-                raise ValueError("production requires postgresql+asyncpg")
-            if self.schema_bootstrap:
-                raise ValueError("production schema changes must be applied with Alembic")
-            if self.demo_seed:
-                raise ValueError("production cannot enable demo seeding")
-            if self.agent_mode != "litellm":
-                raise ValueError("production requires the LiteLLM reasoning provider")
-            if (
-                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,127}", self.release_id) is None
-                or self.release_id.lower() in {"development", "unknown", "unreleased"}
-                or "replace" in self.release_id.lower()
-            ):
-                raise ValueError("production requires an immutable release ID")
-            if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", self.release_commit_sha) is None:
-                raise ValueError("production requires a full lowercase Git commit SHA")
-            if (
-                re.fullmatch(r"sha256:[0-9a-f]{64}", self.release_image_digest) is None
-                or self.release_image_digest == "sha256:" + "0" * 64
-            ):
-                raise ValueError("production requires a non-placeholder image SHA-256 digest")
-            if not self.litellm_model.strip():
-                raise ValueError("production requires an explicit LiteLLM reasoning model")
-            if not self.embedding_model.strip():
-                raise ValueError("production requires an explicit embedding model")
-            if not self.otel_enabled:
-                raise ValueError("production requires OpenTelemetry export")
-            if not self.otel_service_name.strip():
-                raise ValueError("production requires an OpenTelemetry service name")
-            if not self.trusted_hosts or any(
-                not host.strip()
-                or host == "*"
-                or "://" in host
-                or "/" in host
-                or host.lower() in {"localhost", "127.0.0.1", "::1", "test", "testserver"}
-                for host in self.trusted_hosts
-            ):
-                raise ValueError("production requires explicit non-development trusted Host names")
-            if (
-                not self.bind_host.strip()
-                or "://" in self.bind_host
-                or "/" in self.bind_host
-                or self.bind_host.lower() in {"localhost", "127.0.0.1", "::1"}
-            ):
-                raise ValueError("production API must bind to a non-loopback host or IP address")
-            if self.docs_enabled:
-                raise ValueError("production OpenAPI documentation must be disabled")
-            if not self.rate_limit_enabled:
-                raise ValueError("production requires Redis-backed request rate limiting")
-            otlp_endpoint = urlparse(self.otel_exporter_otlp_endpoint)
-            if (
-                otlp_endpoint.scheme != "https"
-                or not otlp_endpoint.netloc
-                or otlp_endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
-                or otlp_endpoint.username
-                or otlp_endpoint.password
-                or otlp_endpoint.query
-                or otlp_endpoint.fragment
-            ):
-                raise ValueError("production requires an external HTTPS OTLP endpoint")
-            metrics_token = self.metrics_bearer_token.get_secret_value()
-            if (
-                len(metrics_token) < 32
-                or metrics_token.startswith("dev-")
-                or "replace" in metrics_token.lower()
-            ):
-                raise ValueError("production requires a strong metrics bearer token")
-            if self.knowledge_graph_backend != "neo4j":
-                raise ValueError("production requires the Neo4j knowledge graph projection")
-            if not self.neo4j_uri.startswith("neo4j+s://"):
-                raise ValueError("production Neo4j requires verified TLS (neo4j+s://)")
-            neo4j_secret = self.neo4j_password.get_secret_value()
-            if (
-                not self.neo4j_user.strip()
-                or len(neo4j_secret) < 32
-                or neo4j_secret.lower()
-                in {"", "neo4j", "change-me", "password", "windops-neo4j-development-only"}
-            ):
-                raise ValueError("production rejects missing or example Neo4j credentials")
-            database = urlparse(self.database_url)
-            tls_values = parse_qs(database.query).get("ssl", []) + parse_qs(database.query).get(
-                "sslmode", []
+
+    def _validate_production_runtime(self) -> None:
+        if not self.database_url.startswith("postgresql+asyncpg://"):
+            raise ValueError("production requires postgresql+asyncpg")
+        if self.schema_bootstrap:
+            raise ValueError("production schema changes must be applied with Alembic")
+        if self.demo_seed:
+            raise ValueError("production cannot enable demo seeding")
+        if self.agent_mode != "litellm":
+            raise ValueError("production requires the LiteLLM reasoning provider")
+        if not _is_release_id(self.release_id):
+            raise ValueError("production requires an immutable release ID")
+        if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", self.release_commit_sha) is None:
+            raise ValueError("production requires a full lowercase Git commit SHA")
+        if not _is_image_digest(self.release_image_digest):
+            raise ValueError("production requires a non-placeholder image SHA-256 digest")
+        if not self.litellm_model.strip():
+            raise ValueError("production requires an explicit LiteLLM reasoning model")
+        if not self.embedding_model.strip():
+            raise ValueError("production requires an explicit embedding model")
+        if not self.otel_enabled:
+            raise ValueError("production requires OpenTelemetry export")
+        if not self.otel_service_name.strip():
+            raise ValueError("production requires an OpenTelemetry service name")
+
+    def _validate_production_network(self) -> None:
+        if not self.trusted_hosts or any(
+            not host.strip()
+            or host == "*"
+            or "://" in host
+            or "/" in host
+            or host.lower() in {"localhost", "127.0.0.1", "::1", "test", "testserver"}
+            for host in self.trusted_hosts
+        ):
+            raise ValueError("production requires explicit non-development trusted Host names")
+        if (
+            not self.bind_host.strip()
+            or "://" in self.bind_host
+            or "/" in self.bind_host
+            or self.bind_host.lower() in {"localhost", "127.0.0.1", "::1"}
+        ):
+            raise ValueError("production API must bind to a non-loopback host or IP address")
+        if self.docs_enabled:
+            raise ValueError("production OpenAPI documentation must be disabled")
+        if not self.rate_limit_enabled:
+            raise ValueError("production requires Redis-backed request rate limiting")
+        otlp_endpoint = urlparse(self.otel_exporter_otlp_endpoint)
+        if (
+            otlp_endpoint.scheme != "https"
+            or not otlp_endpoint.netloc
+            or otlp_endpoint.hostname in {"localhost", "127.0.0.1", "::1"}
+            or otlp_endpoint.username
+            or otlp_endpoint.password
+            or otlp_endpoint.query
+            or otlp_endpoint.fragment
+        ):
+            raise ValueError("production requires an external HTTPS OTLP endpoint")
+        metrics_token = self.metrics_bearer_token.get_secret_value()
+        if (
+            len(metrics_token) < 32
+            or metrics_token.startswith("dev-")
+            or "replace" in metrics_token.lower()
+        ):
+            raise ValueError("production requires a strong metrics bearer token")
+
+    def _validate_production_storage(self) -> None:
+        if self.knowledge_graph_backend != "neo4j":
+            raise ValueError("production requires the Neo4j knowledge graph projection")
+        if not self.neo4j_uri.startswith("neo4j+s://"):
+            raise ValueError("production Neo4j requires verified TLS (neo4j+s://)")
+        neo4j_secret = self.neo4j_password.get_secret_value()
+        if (
+            not self.neo4j_user.strip()
+            or len(neo4j_secret) < 32
+            or neo4j_secret.lower()
+            in {"", "neo4j", "change-me", "password", "windops-neo4j-development-only"}
+        ):
+            raise ValueError("production rejects missing or example Neo4j credentials")
+        database = urlparse(self.database_url)
+        tls_values = parse_qs(database.query).get("ssl", []) + parse_qs(database.query).get(
+            "sslmode", []
+        )
+        if not any(
+            value.lower() in {"require", "verify-ca", "verify-full"} for value in tls_values
+        ):
+            raise ValueError("production PostgreSQL requires TLS (ssl=require or stronger)")
+        if (database.password or "").lower() in {"", "windops", "change-me", "password"}:
+            raise ValueError("production rejects missing or example PostgreSQL credentials")
+        if not self.redis_url.startswith("rediss://"):
+            raise ValueError("production Redis requires TLS (rediss://)")
+        if not self.minio_endpoint.strip():
+            raise ValueError("production requires a MinIO endpoint")
+        if not self.minio_field_evidence_bucket.strip():
+            raise ValueError("production requires a field-evidence bucket")
+        if not self.minio_knowledge_bucket.strip():
+            raise ValueError("production requires a knowledge-document bucket")
+        if not self.minio_model_bucket.strip():
+            raise ValueError("production requires a model-artifact bucket")
+        if not self.minio_twin_bucket.strip():
+            raise ValueError("production requires a twin-artifact bucket")
+        if not self.minio_care_bucket.strip():
+            raise ValueError("production requires a CARE benchmark bucket")
+        if not self.minio_secure:
+            raise ValueError("production requires MinIO TLS")
+
+    def _validate_delegation(self) -> None:
+        if self.auth_mode != "sites_delegation":
+            raise ValueError("production requires Sites per-user delegated authentication")
+        delegation_secret = self.gateway_delegation_secret.get_secret_value()
+        if (
+            len(delegation_secret) < 48
+            or delegation_secret.startswith("dev-")
+            or "replace" in delegation_secret.lower()
+        ):
+            raise ValueError("production requires an external gateway delegation secret")
+        previous_delegation_secret = self.gateway_delegation_previous_secret.get_secret_value()
+        if previous_delegation_secret and (
+            len(previous_delegation_secret) < 48 or previous_delegation_secret == delegation_secret
+        ):
+            raise ValueError(
+                "previous delegation secret must be distinct and at least 48 characters"
             )
-            if not any(
-                value.lower() in {"require", "verify-ca", "verify-full"} for value in tls_values
-            ):
-                raise ValueError("production PostgreSQL requires TLS (ssl=require or stronger)")
-            if (database.password or "").lower() in {"", "windops", "change-me", "password"}:
-                raise ValueError("production rejects missing or example PostgreSQL credentials")
-            if not self.redis_url.startswith("rediss://"):
-                raise ValueError("production Redis requires TLS (rediss://)")
-            if not self.minio_endpoint.strip():
-                raise ValueError("production requires a MinIO endpoint")
-            if not self.minio_field_evidence_bucket.strip():
-                raise ValueError("production requires a field-evidence bucket")
-            if not self.minio_knowledge_bucket.strip():
-                raise ValueError("production requires a knowledge-document bucket")
-            if not self.minio_model_bucket.strip():
-                raise ValueError("production requires a model-artifact bucket")
-            if not self.minio_twin_bucket.strip():
-                raise ValueError("production requires a twin-artifact bucket")
-            if not self.minio_care_bucket.strip():
-                raise ValueError("production requires a CARE benchmark bucket")
-            if not self.minio_secure:
-                raise ValueError("production requires MinIO TLS")
-            if self.auth_mode != "sites_delegation":
-                raise ValueError("production requires Sites per-user delegated authentication")
-            delegation_secret = self.gateway_delegation_secret.get_secret_value()
-            if (
-                len(delegation_secret) < 48
-                or delegation_secret.startswith("dev-")
-                or "replace" in delegation_secret.lower()
-            ):
-                raise ValueError("production requires an external gateway delegation secret")
-            previous_delegation_secret = self.gateway_delegation_previous_secret.get_secret_value()
-            if previous_delegation_secret and (
-                len(previous_delegation_secret) < 48
-                or previous_delegation_secret == delegation_secret
-            ):
-                raise ValueError(
-                    "previous delegation secret must be distinct and at least 48 characters"
-                )
-            # Under auth_mode="sites_delegation" the API never registers the four
-            # static role keys (see api.get_principal), so the approver,
-            # reviewer, and technician keys carry no production authority. The
-            # operations-manager key stays security-relevant in every
-            # environment because it authenticates the windops-reference-import
-            # CLI, so production must not keep its published development value.
-            manager_key = self.operations_manager_api_key.get_secret_value()
-            if (
-                len(manager_key) < 32
-                or manager_key.startswith("dev-")
-                or "replace" in manager_key.lower()
-            ):
-                raise ValueError("production requires a strong operations-manager API key")
-            if (
-                not self.gateway_delegation_issuer.strip()
-                or not self.gateway_delegation_audience.strip()
-            ):
-                raise ValueError("production requires delegation issuer and audience values")
-            required_human_roles = {
-                "operations_manager",
-                "operations_approver",
-                "maintenance_reviewer",
-                "field_technician",
-            }
-            assigned_roles = {
-                role for roles in self.identity_role_mappings.values() for role in roles
-            }
-            if not required_human_roles.issubset(assigned_roles):
-                raise ValueError("production identity mappings must cover every human role")
-            if any(
-                not subject.strip() or not roles
-                for subject, roles in self.identity_role_mappings.items()
-            ):
-                raise ValueError("production identity mappings cannot contain empty assignments")
-            human_subjects = {
-                subject
-                for subject, roles in self.identity_role_mappings.items()
-                if required_human_roles.intersection(roles)
-            }
-            missing_scopes = sorted(
-                subject for subject in human_subjects if subject not in self.identity_scope_mappings
+        # Under auth_mode="sites_delegation" the API never registers the four
+        # static role keys (see api.get_principal), so the approver,
+        # reviewer, and technician keys carry no production authority. The
+        # operations-manager key stays security-relevant in every
+        # environment because it authenticates the windops-reference-import
+        # CLI, so production must not keep its published development value.
+        manager_key = self.operations_manager_api_key.get_secret_value()
+        if (
+            len(manager_key) < 32
+            or manager_key.startswith("dev-")
+            or "replace" in manager_key.lower()
+        ):
+            raise ValueError("production requires a strong operations-manager API key")
+        if (
+            not self.gateway_delegation_issuer.strip()
+            or not self.gateway_delegation_audience.strip()
+        ):
+            raise ValueError("production requires delegation issuer and audience values")
+
+    def _validate_human_access(self) -> None:
+        assigned_roles = {role for roles in self.identity_role_mappings.values() for role in roles}
+        if not _HUMAN_ROLES.issubset(assigned_roles):
+            raise ValueError("production identity mappings must cover every human role")
+        if any(
+            not subject.strip() or not roles
+            for subject, roles in self.identity_role_mappings.items()
+        ):
+            raise ValueError("production identity mappings cannot contain empty assignments")
+        human_subjects = {
+            subject
+            for subject, roles in self.identity_role_mappings.items()
+            if _HUMAN_ROLES.intersection(roles)
+        }
+        missing_scopes = sorted(
+            subject for subject in human_subjects if subject not in self.identity_scope_mappings
+        )
+        if missing_scopes:
+            raise ValueError(
+                "production human identities require explicit access scopes: "
+                + ", ".join(missing_scopes)
             )
-            if missing_scopes:
-                raise ValueError(
-                    "production human identities require explicit access scopes: "
-                    + ", ".join(missing_scopes)
-                )
-            empty_scopes = sorted(
-                subject
-                for subject in human_subjects
-                if not (
-                    self.identity_scope_mappings[subject].tenant_ids
-                    or self.identity_scope_mappings[subject].wind_farm_ids
-                    or self.identity_scope_mappings[subject].turbine_ids
-                    or self.identity_scope_mappings[subject].entity_ids
-                    or self.identity_scope_mappings[subject].allow_global
-                )
+        empty_scopes = sorted(
+            subject
+            for subject in human_subjects
+            if not (
+                self.identity_scope_mappings[subject].tenant_ids
+                or self.identity_scope_mappings[subject].wind_farm_ids
+                or self.identity_scope_mappings[subject].turbine_ids
+                or self.identity_scope_mappings[subject].entity_ids
+                or self.identity_scope_mappings[subject].allow_global
             )
-            if empty_scopes:
+        )
+        if empty_scopes:
+            raise ValueError(
+                "production human identities require a tenant, asset, entity, or global grant: "
+                + ", ".join(empty_scopes)
+            )
+
+    def _validate_public_storage(self) -> None:
+        public_minio = urlparse(self.minio_public_base)
+        if (
+            public_minio.scheme != "https"
+            or not public_minio.netloc
+            or public_minio.hostname in {"localhost", "127.0.0.1", "::1"}
+            or public_minio.path not in {"", "/"}
+            or public_minio.query
+            or public_minio.fragment
+        ):
+            raise ValueError("production requires an external HTTPS MinIO public base")
+        minio_secret = self.minio_secret_key.get_secret_value()
+        if (
+            self.minio_access_key.lower() in {"", "windops", "minioadmin", "change-me"}
+            or len(minio_secret) < 32
+            or minio_secret.lower() in {"", "windops-development-only", "minioadmin", "change-me"}
+        ):
+            raise ValueError("production rejects missing or example MinIO credentials")
+
+    def _validate_telemetry_sources(self) -> None:
+        source_ids = set(self.telemetry_source_policies)
+        if not source_ids or source_ids != set(self.ingest_source_api_keys):
+            raise ValueError(
+                "production requires one distinct credential for every telemetry source policy"
+            )
+        if any(
+            not source_id.strip()
+            or len(source_id) > 96
+            or not source_id.replace("-", "").replace("_", "").isalnum()
+            for source_id in source_ids
+        ):
+            raise ValueError("telemetry source IDs must be portable identifiers")
+        if any(not policy.enabled for policy in self.telemetry_source_policies.values()):
+            raise ValueError("disabled telemetry sources must be removed from production config")
+        if any(
+            not policy.allowed_turbines or not policy.variable_contracts
+            for policy in self.telemetry_source_policies.values()
+        ):
+            raise ValueError(
+                "production telemetry sources require turbine scopes and variable contracts"
+            )
+        if any(
+            policy.allowed_variables
+            and set(policy.allowed_variables) != set(policy.variable_contracts)
+            for policy in self.telemetry_source_policies.values()
+        ):
+            raise ValueError(
+                "allowed_variables must match variable_contracts when both are configured"
+            )
+        governed_routes: set[tuple[str, str]] = set()
+        for policy in self.telemetry_source_policies.values():
+            routes = {
+                (turbine_id, variable)
+                for turbine_id in policy.allowed_turbines
+                for variable in policy.variable_contracts
+            }
+            if governed_routes.intersection(routes):
                 raise ValueError(
-                    "production human identities require a tenant, asset, entity, or global grant: "
-                    + ", ".join(empty_scopes)
+                    "a production turbine-variable route can belong to only one source"
                 )
-            public_minio = urlparse(self.minio_public_base)
+            governed_routes.update(routes)
+        keys = [secret.get_secret_value() for secret in self.ingest_source_api_keys.values()]
+        if any(
+            len(value) < 32
+            or value.lower() in _EXAMPLE_SECRETS
+            or value.startswith("dev-")
+            or "replace-before-use" in value.lower()
+            for value in keys
+        ):
+            raise ValueError("production requires a non-example secret per telemetry source")
+        if len(set(keys)) != len(keys):
+            raise ValueError("production telemetry source credentials must be distinct")
+
+    def _validate_eam(self) -> None:
+        if not self.eam_enabled:
+            raise ValueError("production requires the governed EAM work-order integration")
+        eam_url = urlparse(self.eam_base_url)
+        if (
+            eam_url.scheme != "https"
+            or not eam_url.netloc
+            or eam_url.hostname in {"localhost", "127.0.0.1", "::1"}
+            or eam_url.query
+            or eam_url.fragment
+        ):
+            raise ValueError("production EAM integration requires an external HTTPS base URL")
+        eam_secrets = [
+            self.eam_api_token.get_secret_value(),
+            self.eam_webhook_api_key.get_secret_value(),
+        ]
+        if any(
+            len(value) < 32
+            or value.lower() in _EXAMPLE_SECRETS
+            or value.startswith("dev-")
+            or "replace" in value.lower()
+            for value in eam_secrets
+        ):
+            raise ValueError("production requires independent non-example EAM credentials")
+        if len(set(eam_secrets)) != 2:
+            raise ValueError("EAM outbound and inbound credentials must be distinct")
+
+    def _validate_inference_targets(self) -> None:
+        if not self.model_inference_targets:
+            raise ValueError("production requires at least one governed model inference target")
+        inference_tokens: list[str] = []
+        for target_id, target in self.model_inference_targets.items():
+            target_url = urlparse(target.endpoint_url)
             if (
-                public_minio.scheme != "https"
-                or not public_minio.netloc
-                or public_minio.hostname in {"localhost", "127.0.0.1", "::1"}
-                or public_minio.path not in {"", "/"}
-                or public_minio.query
-                or public_minio.fragment
+                not target_id.strip()
+                or len(target_id) > 96
+                or not target_id.replace("-", "").replace("_", "").isalnum()
             ):
-                raise ValueError("production requires an external HTTPS MinIO public base")
-            minio_secret = self.minio_secret_key.get_secret_value()
+                raise ValueError("model inference target IDs must be portable identifiers")
             if (
-                self.minio_access_key.lower() in {"", "windops", "minioadmin", "change-me"}
-                or len(minio_secret) < 32
-                or minio_secret.lower()
-                in {"", "windops-development-only", "minioadmin", "change-me"}
-            ):
-                raise ValueError("production rejects missing or example MinIO credentials")
-            source_ids = set(self.telemetry_source_policies)
-            if not source_ids or source_ids != set(self.ingest_source_api_keys):
-                raise ValueError(
-                    "production requires one distinct credential for every telemetry source policy"
-                )
-            if any(
-                not source_id.strip()
-                or len(source_id) > 96
-                or not source_id.replace("-", "").replace("_", "").isalnum()
-                for source_id in source_ids
-            ):
-                raise ValueError("telemetry source IDs must be portable identifiers")
-            if any(not policy.enabled for policy in self.telemetry_source_policies.values()):
-                raise ValueError(
-                    "disabled telemetry sources must be removed from production config"
-                )
-            if any(
-                not policy.allowed_turbines or not policy.variable_contracts
-                for policy in self.telemetry_source_policies.values()
+                target_url.scheme != "https"
+                or not target_url.netloc
+                or target_url.hostname in {"localhost", "127.0.0.1", "::1"}
+                or target_url.username
+                or target_url.password
+                or target_url.query
+                or target_url.fragment
             ):
                 raise ValueError(
-                    "production telemetry sources require turbine scopes and variable contracts"
+                    "production model inference targets require external HTTPS endpoints"
                 )
-            if any(
-                policy.allowed_variables
-                and set(policy.allowed_variables) != set(policy.variable_contracts)
-                for policy in self.telemetry_source_policies.values()
-            ):
-                raise ValueError(
-                    "allowed_variables must match variable_contracts when both are configured"
-                )
-            governed_routes: set[tuple[str, str]] = set()
-            for policy in self.telemetry_source_policies.values():
-                routes = {
-                    (turbine_id, variable)
-                    for turbine_id in policy.allowed_turbines
-                    for variable in policy.variable_contracts
-                }
-                if governed_routes.intersection(routes):
-                    raise ValueError(
-                        "a production turbine-variable route can belong to only one source"
-                    )
-                governed_routes.update(routes)
-            keys = [secret.get_secret_value() for secret in self.ingest_source_api_keys.values()]
-            rejected = {"", "windops", "change-me", "password"}
-            if any(
-                len(value) < 32
-                or value.lower() in rejected
-                or value.startswith("dev-")
-                or "replace-before-use" in value.lower()
-                for value in keys
-            ):
-                raise ValueError("production requires a non-example secret per telemetry source")
-            if len(set(keys)) != len(keys):
-                raise ValueError("production telemetry source credentials must be distinct")
-            if not self.eam_enabled:
-                raise ValueError("production requires the governed EAM work-order integration")
-            eam_url = urlparse(self.eam_base_url)
+            token = target.api_token.get_secret_value()
             if (
-                eam_url.scheme != "https"
-                or not eam_url.netloc
-                or eam_url.hostname in {"localhost", "127.0.0.1", "::1"}
-                or eam_url.query
-                or eam_url.fragment
+                len(token) < 32
+                or token.lower() in _EXAMPLE_SECRETS
+                or token.startswith("dev-")
+                or "replace" in token.lower()
             ):
-                raise ValueError("production EAM integration requires an external HTTPS base URL")
-            eam_secrets = [
-                self.eam_api_token.get_secret_value(),
-                self.eam_webhook_api_key.get_secret_value(),
-            ]
-            if any(
-                len(value) < 32
-                or value.lower() in rejected
-                or value.startswith("dev-")
-                or "replace" in value.lower()
-                for value in eam_secrets
-            ):
-                raise ValueError("production requires independent non-example EAM credentials")
-            if len(set(eam_secrets)) != 2:
-                raise ValueError("EAM outbound and inbound credentials must be distinct")
-            if not self.model_inference_targets:
-                raise ValueError("production requires at least one governed model inference target")
-            inference_tokens: list[str] = []
-            for target_id, target in self.model_inference_targets.items():
-                target_url = urlparse(target.endpoint_url)
-                if (
-                    not target_id.strip()
-                    or len(target_id) > 96
-                    or not target_id.replace("-", "").replace("_", "").isalnum()
-                ):
-                    raise ValueError("model inference target IDs must be portable identifiers")
-                if (
-                    target_url.scheme != "https"
-                    or not target_url.netloc
-                    or target_url.hostname in {"localhost", "127.0.0.1", "::1"}
-                    or target_url.username
-                    or target_url.password
-                    or target_url.query
-                    or target_url.fragment
-                ):
-                    raise ValueError(
-                        "production model inference targets require external HTTPS endpoints"
-                    )
-                token = target.api_token.get_secret_value()
-                if (
-                    len(token) < 32
-                    or token.lower() in rejected
-                    or token.startswith("dev-")
-                    or "replace" in token.lower()
-                ):
-                    raise ValueError("production model inference targets require strong secrets")
-                inference_tokens.append(token)
-            if len(set(inference_tokens)) != len(inference_tokens):
-                raise ValueError("model inference targets require distinct credentials")
-        if self.environment is Environment.TEST and not self.is_sqlite:
-            # PostgreSQL integration tests remain valid; this only prevents accidental test
-            # configuration from being represented as production configuration.
-            return self
-        return self
+                raise ValueError("production model inference targets require strong secrets")
+            inference_tokens.append(token)
+        if len(set(inference_tokens)) != len(inference_tokens):
+            raise ValueError("model inference targets require distinct credentials")
 
 
 @lru_cache(maxsize=1)

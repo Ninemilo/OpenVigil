@@ -16,9 +16,9 @@ from typing import Any
 
 import httpx
 
-from windops_backend.operations.load_runner import (
+from windops_backend.operations.load_runner import PrivateUser
+from windops_backend.operations.load_transport import (
     _PATH,
-    PrivateUser,
     _loopback_origin,
     _private_map,
     _quiet_transport,

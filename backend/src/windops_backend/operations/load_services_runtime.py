@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from windops_backend.operations.load_backlog import WorkerReceipt
 from windops_backend.operations.load_contracts import LoadProfile
-from windops_backend.operations.load_runner import _strict_json
 from windops_backend.operations.load_services_commands import run_owned_command
 from windops_backend.operations.load_services_inputs import ServicesInputs, parser_paths
 from windops_backend.operations.load_services_processes import (
@@ -32,6 +31,7 @@ from windops_backend.operations.load_services_server import (
 from windops_backend.operations.load_services_settings import services_users
 from windops_backend.operations.load_services_stack import OwnedComposeStack
 from windops_backend.operations.load_software import ROOT
+from windops_backend.operations.load_transport import _strict_json
 
 
 class RuntimeErrorCode(RuntimeError):

@@ -8,7 +8,10 @@ from datetime import datetime
 from typing import Any
 
 from windops_backend.benchmarks.care.licensing import verify_care_artifact_license
-from windops_backend.benchmarks.care.quality import FEATURE_SET_VERSION, QUALITY_RULE_VERSION
+from windops_backend.benchmarks.care.quality_contract import (
+    FEATURE_SET_VERSION,
+    QUALITY_RULE_VERSION,
+)
 from windops_backend.benchmarks.care.scoring import (
     SCORE_PROTOCOL_VERSION,
     CareEventTruth,

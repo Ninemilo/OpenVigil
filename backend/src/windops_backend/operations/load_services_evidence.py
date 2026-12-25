@@ -25,10 +25,12 @@ from windops_backend.operations.load_backlog import ClaimWitness, RecoveryWitnes
 from windops_backend.operations.load_document_evidence import (
     COLLECTION_TIMEOUT_SECONDS,
     MAX_DOCUMENTS,
-    OwnedDocumentEvidenceSpec,
     _bounded_rows,
-    _document_receipt,
     collect_document_evidence,
+)
+from windops_backend.operations.load_document_receipt import (
+    OwnedDocumentEvidenceSpec,
+    _document_receipt,
 )
 from windops_backend.outbox import OUTBOX_LEASE
 from windops_backend.services.document_parse import MAX_PARSE_ATTEMPTS, PARSE_STATE_KEY

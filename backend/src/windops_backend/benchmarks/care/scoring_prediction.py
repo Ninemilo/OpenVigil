@@ -8,9 +8,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from windops_backend.benchmarks.care.contract import DATASET_ID, DATASET_VERSION
-from windops_backend.benchmarks.care.quality import (
+from windops_backend.benchmarks.care.quality_contract import (
     FEATURE_SET_VERSION,
     QUALITY_RULE_VERSION,
+)
+from windops_backend.benchmarks.care.quality_status import (
     STATUS_CORROBORATION_RULE_ID,
     STATUS_RULE_VERSION,
     STATUS_SUSTAINED_DISAGREEMENT_MIN_ROWS,

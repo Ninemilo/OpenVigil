@@ -5,12 +5,14 @@ import hashlib
 import json
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import windops_backend.benchmarks.care.quality_contract as _contract
+import windops_backend.benchmarks.care.quality_status as _status
 from windops_backend.benchmarks.care.artifact_utils import (
     canonical_json_sha256 as _canonical_hash,
 )
@@ -22,156 +24,32 @@ from windops_backend.benchmarks.care.contract import (
     verify_care_contract,
 )
 
-QUALITY_CONTRACT_VERSION = "care-v6-quality-contract-v1"
-QUALITY_RULE_VERSION = "care-v6-quality-rules-v1"
-FEATURE_SET_VERSION = "care-v6-avg-feature-set-v1"
-STATUS_RULE_VERSION = "care-v6-status-rules-v1"
-STATUS_CORROBORATION_RULE_ID = "care-v6-bc-status-signal-corroboration-v1"
-STATUS_SUSTAINED_DISAGREEMENT_MIN_ROWS = 3
-STATUS_SIGNAL_ZERO_TOLERANCE = 1e-12
-UNIT_RULE_VERSION = "care-v6-unit-rules-v1"
-TIME_RULE_VERSION = "care-v6-anonymous-time-v1"
-ZERO_RUN_RULE_ID = "care-v6-bc-prolonged-zero-v1"
-DEFAULT_ZERO_RUN_MIN_LENGTH = 6
+# Preserve the existing module API and object identities.
+DEFAULT_ZERO_RUN_MIN_LENGTH = _contract.DEFAULT_ZERO_RUN_MIN_LENGTH
+FEATURE_SET_VERSION = _contract.FEATURE_SET_VERSION
+POWER_UNITS = _contract.POWER_UNITS
+QUALITY_CONTRACT_VERSION = _contract.QUALITY_CONTRACT_VERSION
+QUALITY_RULE_VERSION = _contract.QUALITY_RULE_VERSION
+TIME_RULE_VERSION = _contract.TIME_RULE_VERSION
+UNIT_REPAIRS = _contract.UNIT_REPAIRS
+UNIT_RULE_VERSION = _contract.UNIT_RULE_VERSION
+UnitSemantics = _contract.UnitSemantics
+ZERO_RUN_RULE_ID = _contract.ZERO_RUN_RULE_ID
+_feature_semantics = _contract._feature_semantics
+build_quality_contract = _contract.build_quality_contract
+is_anonymized_scaled_power = _contract.is_anonymized_scaled_power
+normalize_unit = _contract.normalize_unit
+verify_quality_contract = _contract.verify_quality_contract
 
-POWER_UNITS = {"W", "kW", "MW", "VAr", "kVAr", "var", "kvar", "kVA", "%"}
-UNIT_REPAIRS = {
-    "�C": ("°C", "repair-mojibake-celsius"),
-    "�": ("°", "repair-mojibake-degree"),
-    "Celsius": ("°C", "normalize-celsius"),
-    "deg": ("°", "normalize-degree"),
-}
-
-
-@dataclass(frozen=True)
-class UnitSemantics:
-    source_unit: str
-    normalized_unit: str
-    rule_id: str
-    rule_version: str = UNIT_RULE_VERSION
-
-
-@dataclass(frozen=True)
-class StatusDecision:
-    model_usable: bool
-    reason: str
-    confidence: float
-    rule_version: str = STATUS_RULE_VERSION
-
-
-@dataclass(frozen=True, slots=True)
-class StatusPointEvidence:
-    disagreement_run_length: int
-    corroborated_by_signal: bool
-    corroboration_signal_count: int
-    corroboration_finite_signal_count: int
-    corroboration_inactive_or_invalid_signal_count: int
-    corroboration_rule_id: str = STATUS_CORROBORATION_RULE_ID
-
-
-@dataclass(slots=True)
-class StatusSequenceState:
-    """Derive status evidence across record batches within exactly one CARE event."""
-
-    farm: str
-    trusted_status_ids: tuple[str, ...]
-    _previous_source_row_id: int | None = None
-    _previous_split: str | None = None
-    _previous_disagreement_status_id: str | None = None
-    _disagreement_run_length: int = 0
-
-    def __post_init__(self) -> None:
-        if self.farm not in {"A", "B", "C"}:
-            raise CareContractError(f"unknown CARE farm for status sequence: {self.farm}")
-        self.trusted_status_ids = tuple(sorted(set(self.trusted_status_ids)))
-        if not self.trusted_status_ids:
-            raise CareContractError("status sequence requires an explicit trusted allowlist")
-
-    def observe(
-        self,
-        *,
-        source_row_id: int,
-        split: str,
-        status_id: str,
-        corroboration_signal_values: Sequence[Any],
-    ) -> StatusPointEvidence:
-        if (
-            isinstance(source_row_id, bool)
-            or not isinstance(source_row_id, int)
-            or source_row_id < 0
-        ):
-            raise CareContractError("status sequence source row ID must be non-negative")
-        if split not in {"train", "prediction"}:
-            raise CareContractError(f"unknown CARE split for status sequence: {split}")
-        status_id = str(status_id)
-        trusted = status_id in self.trusted_status_ids
-        contiguous = (
-            self._previous_source_row_id is not None
-            and source_row_id == self._previous_source_row_id + 1
-            and split == self._previous_split
-            and status_id == self._previous_disagreement_status_id
-            and not trusted
-        )
-        self._disagreement_run_length = self._disagreement_run_length + 1 if contiguous else 1
-        self._previous_source_row_id = source_row_id
-        self._previous_split = split
-        self._previous_disagreement_status_id = None if trusted else status_id
-
-        finite_count = 0
-        inactive_or_invalid_count = 0
-        for raw_value in corroboration_signal_values:
-            try:
-                value = float(raw_value)
-            except (TypeError, ValueError):
-                inactive_or_invalid_count += 1
-                continue
-            if not math.isfinite(value):
-                inactive_or_invalid_count += 1
-                continue
-            finite_count += 1
-            if abs(value) <= STATUS_SIGNAL_ZERO_TOLERANCE:
-                inactive_or_invalid_count += 1
-        signal_count = len(corroboration_signal_values)
-        corroborated = (
-            self.farm in {"B", "C"}
-            and not trusted
-            and signal_count > 0
-            and inactive_or_invalid_count == signal_count
-        )
-        return StatusPointEvidence(
-            disagreement_run_length=self._disagreement_run_length,
-            corroborated_by_signal=corroborated,
-            corroboration_signal_count=signal_count,
-            corroboration_finite_signal_count=finite_count,
-            corroboration_inactive_or_invalid_signal_count=inactive_or_invalid_count,
-        )
-
-
-def status_evidence_policy(
-    farm: str,
-    corroboration_signal_columns: Sequence[str],
-) -> dict[str, Any]:
-    if farm not in {"A", "B", "C"}:
-        raise CareContractError(f"unknown CARE farm for status evidence policy: {farm}")
-    columns = tuple(str(value) for value in corroboration_signal_columns)
-    if len(columns) != len(set(columns)) or any(not value for value in columns):
-        raise CareContractError("status corroboration signal columns must be unique and non-empty")
-    if farm in {"B", "C"} and not columns:
-        raise CareContractError("B/C status corroboration requires approved signal columns")
-    return {
-        "rule_version": STATUS_RULE_VERSION,
-        "corroboration_rule_id": STATUS_CORROBORATION_RULE_ID,
-        "minimum_sustained_disagreement_rows": STATUS_SUSTAINED_DISAGREEMENT_MIN_ROWS,
-        "zero_tolerance": STATUS_SIGNAL_ZERO_TOLERANCE,
-        "corroboration_signal_columns": list(columns),
-        "corroboration_predicate": (
-            "all-approved-scaled-power-signals-zero-nonfinite-or-unparseable"
-        ),
-        "run_length_scope": ["dataset_version", "farm", "event_id", "split", "status_id"],
-        "record_batch_boundary_resets_run": False,
-        "noncontiguous_source_row_resets_run": True,
-        "event_boundary_resets_run": True,
-    }
+STATUS_CORROBORATION_RULE_ID = _status.STATUS_CORROBORATION_RULE_ID
+STATUS_RULE_VERSION = _status.STATUS_RULE_VERSION
+STATUS_SIGNAL_ZERO_TOLERANCE = _status.STATUS_SIGNAL_ZERO_TOLERANCE
+STATUS_SUSTAINED_DISAGREEMENT_MIN_ROWS = _status.STATUS_SUSTAINED_DISAGREEMENT_MIN_ROWS
+StatusDecision = _status.StatusDecision
+StatusPointEvidence = _status.StatusPointEvidence
+StatusSequenceState = _status.StatusSequenceState
+evaluate_status_point = _status.evaluate_status_point
+status_evidence_policy = _status.status_evidence_policy
 
 
 @dataclass
@@ -306,176 +184,6 @@ class _FeatureAccumulator:
             "min_avg_max_violation_count": self.min_avg_max_violation_count,
             "counter_regression_or_reset_count": self.counter_regression_count,
         }
-
-
-def normalize_unit(
-    source_unit: str,
-    *,
-    dimensionless_confirmed: bool = False,
-) -> UnitSemantics:
-    if source_unit in UNIT_REPAIRS:
-        normalized, rule_id = UNIT_REPAIRS[source_unit]
-        return UnitSemantics(source_unit, normalized, rule_id)
-    if not source_unit:
-        if dimensionless_confirmed:
-            return UnitSemantics(source_unit, "1", "empty-confirmed-dimensionless")
-        return UnitSemantics(source_unit, "unknown", "empty-unit-unresolved")
-    return UnitSemantics(source_unit, source_unit, "preserve-source-unit")
-
-
-def is_anonymized_scaled_power(mapping: Mapping[str, Any]) -> bool:
-    if bool(mapping.get("is_counter")):
-        return False
-    description = str(mapping.get("description", "")).casefold()
-    source_unit = normalize_unit(str(mapping.get("source_unit", ""))).normalized_unit
-    return "power" in description and source_unit in POWER_UNITS
-
-
-def evaluate_status_point(
-    *,
-    farm: str,
-    split: str,
-    status_id: str,
-    trusted_status_ids: Sequence[str],
-    disagreement_run_length: int = 1,
-    corroborated_by_signal: bool = False,
-) -> StatusDecision:
-    if farm not in {"A", "B", "C"}:
-        raise CareContractError(f"unknown CARE farm for status policy: {farm}")
-    if split not in {"train", "prediction"}:
-        raise CareContractError(f"unknown CARE split for status policy: {split}")
-    trusted = set(trusted_status_ids)
-    if not trusted:
-        raise CareContractError("status policy requires an explicit trusted-status allowlist")
-    if farm == "A" and split == "prediction":
-        return StatusDecision(True, "care-v6-a-prediction-status-exception", 1.0)
-    if status_id in trusted:
-        return StatusDecision(True, "trusted-operating-status", 1.0)
-    if farm == "A":
-        return StatusDecision(False, "untrusted-a-train-status", 0.95)
-    if (
-        disagreement_run_length < STATUS_SUSTAINED_DISAGREEMENT_MIN_ROWS
-        or not corroborated_by_signal
-    ):
-        return StatusDecision(True, "bc-short-status-disagreement-retained", 0.5)
-    return StatusDecision(False, "bc-sustained-corroborated-status-disagreement", 0.9)
-
-
-def _feature_semantics(mapping: Mapping[str, Any]) -> dict[str, Any]:
-    unit = normalize_unit(str(mapping["source_unit"]))
-    scaled_power = is_anonymized_scaled_power(mapping)
-    statistic = str(mapping["statistic"])
-    return {
-        "source_column": mapping["source_column"],
-        "base_sensor": mapping["base_sensor"],
-        "statistic": statistic,
-        "enabled_by_default": statistic == "average",
-        "disabled_reason": None if statistic == "average" else "non-average-disabled-by-default",
-        "source_unit": unit.source_unit,
-        "normalized_unit": unit.normalized_unit,
-        "unit_rule_id": unit.rule_id,
-        "unit_rule_version": unit.rule_version,
-        "value_domain": "circular" if mapping["is_angle"] else "linear",
-        "is_angle": mapping["is_angle"],
-        "is_counter": mapping["is_counter"],
-        "counter_policy": "detect-regression-reset-and-wrap" if mapping["is_counter"] else None,
-        "value_semantics": "anonymized-rated-power-scaled" if scaled_power else "source-defined",
-        "absolute_power_interpretation_allowed": not scaled_power,
-        "description": mapping["description"],
-    }
-
-
-def build_quality_contract(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    verify_care_contract(manifest)
-    farms: list[dict[str, Any]] = []
-    all_enabled: list[str] = []
-    unit_rule_counts: Counter[str] = Counter()
-    scaled_power_count = 0
-    for farm in manifest["farms"]:
-        semantics = [_feature_semantics(mapping) for mapping in farm["column_mappings"]]
-        enabled = [str(item["source_column"]) for item in semantics if item["enabled_by_default"]]
-        all_enabled.extend(f"{farm['farm']}:{column}" for column in enabled)
-        unit_rule_counts.update(str(item["unit_rule_id"]) for item in semantics)
-        scaled_power_count += sum(
-            item["value_semantics"] == "anonymized-rated-power-scaled" for item in semantics
-        )
-        farms.append(
-            {
-                "farm": farm["farm"],
-                "feature_count": len(semantics),
-                "default_enabled_avg_count": len(enabled),
-                "default_disabled_non_avg_count": len(semantics) - len(enabled),
-                "feature_semantics_sha256": _canonical_hash(semantics),
-                "features": semantics,
-            }
-        )
-    payload: dict[str, Any] = {
-        "quality_contract_version": QUALITY_CONTRACT_VERSION,
-        "quality_rule_version": QUALITY_RULE_VERSION,
-        "feature_set_version": FEATURE_SET_VERSION,
-        "feature_set_sha256": _canonical_hash(sorted(all_enabled)),
-        "source_manifest_sha256": manifest["manifest_sha256"],
-        "dataset_id": DATASET_ID,
-        "dataset_version": DATASET_VERSION,
-        "raw_value_policy": "preserve; quality findings are separate masks",
-        "zero_value_policy": {
-            "global_zero_to_null": False,
-            "bc_mask_rule_id": ZERO_RUN_RULE_ID,
-            "minimum_consecutive_zero_rows": DEFAULT_ZERO_RUN_MIN_LENGTH,
-            "legal_short_or_uncorroborated_zero": "preserve-unmasked",
-        },
-        "status_policy": {
-            "rule_version": STATUS_RULE_VERSION,
-            "status_is_platform_quality": False,
-            "explicit_trusted_allowlist_required": True,
-            "A": {
-                "train": "filter-by-explicit-trusted-status",
-                "prediction": "retain-all-statuses-care-v6-exception",
-            },
-            "B": "short-disagreement-retained; sustained corroborated disagreement may mask",
-            "C": "short-disagreement-retained; sustained corroborated disagreement may mask",
-        },
-        "time_semantics": {
-            "rule_version": TIME_RULE_VERSION,
-            "source_time_stamp_preserved": True,
-            "anonymous_observed_at_preserved": True,
-            "source_row_id_preserved": True,
-            "timestamp_semantics": "independently-shifted-anonymized",
-            "cross_event_ordering_allowed": False,
-            "real_site_time_claim_allowed": False,
-        },
-        "physical_constraint_rules": [
-            "std-dev-must-be-nonnegative",
-            "minimum-less-than-or-equal-average-less-than-or-equal-maximum",
-            "counter-regression-reset-wrap-detected-not-rewritten",
-            "angles-use-circular-domain",
-        ],
-        "summary": {
-            "feature_mapping_count": sum(int(farm["feature_count"]) for farm in farms),
-            "default_enabled_avg_count": len(all_enabled),
-            "default_disabled_non_avg_count": sum(
-                int(farm["default_disabled_non_avg_count"]) for farm in farms
-            ),
-            "scaled_power_mapping_count": scaled_power_count,
-            "unit_rule_counts": dict(sorted(unit_rule_counts.items())),
-        },
-        "farms": farms,
-    }
-    return {**payload, "quality_contract_sha256": _canonical_hash(payload)}
-
-
-def verify_quality_contract(quality_contract: Mapping[str, Any]) -> None:
-    actual = quality_contract.get("quality_contract_sha256")
-    if not isinstance(actual, str):
-        raise CareContractError("CARE quality contract is missing quality_contract_sha256")
-    unsigned = {
-        key: value for key, value in quality_contract.items() if key != "quality_contract_sha256"
-    }
-    expected = _canonical_hash(unsigned)
-    if actual != expected:
-        raise CareContractError(
-            f"CARE quality contract hash mismatch: expected {expected}, got {actual}"
-        )
 
 
 def _parse_value(raw: bytes) -> tuple[float | None, str]:

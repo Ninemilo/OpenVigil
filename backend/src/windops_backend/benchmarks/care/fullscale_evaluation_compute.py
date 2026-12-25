@@ -25,7 +25,10 @@ from windops_backend.benchmarks.care.fullscale_evaluation_inputs import (
     _timestamp_text,
 )
 from windops_backend.benchmarks.care.pipeline import FEATURE_SET_VERSION, QUALITY_RULE_VERSION
-from windops_backend.benchmarks.care.quality import StatusSequenceState, evaluate_status_point
+from windops_backend.benchmarks.care.quality_status import (
+    StatusSequenceState,
+    evaluate_status_point,
+)
 from windops_backend.benchmarks.care.resources import trim_process_resident_memory
 from windops_backend.benchmarks.care.scoring import (
     ModelSelectionProvenance,

@@ -5,9 +5,9 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 import windops_backend.benchmarks.care.fullscale_import as _fullscale_import
 from windops_backend.benchmarks.care.contract import CareContractError
@@ -32,7 +32,7 @@ from windops_backend.benchmarks.care.fullscale_evaluation_inputs import (
     _quality_mask_policy,
 )
 from windops_backend.benchmarks.care.pipeline import CareObjectStorageLayout
-from windops_backend.benchmarks.care.quality import (
+from windops_backend.benchmarks.care.quality_status import (
     STATUS_CORROBORATION_RULE_ID,
     StatusSequenceState,
     evaluate_status_point,
@@ -367,36 +367,7 @@ def _verify_operational_policy(value: Mapping[str, Any]) -> None:
         raise CareFullScaleError("full-scale operational policy is invalid")
 
 
-def _verify_model_package(value: Mapping[str, Any]) -> None:
-    actual = value.get("model_package_sha256")
-    unsigned = {key: item for key, item in value.items() if key != "model_package_sha256"}
-    profiles = value.get("fold_profiles")
-    features = value.get("feature_columns")
-    farm = value.get("farm")
-    status_policy = value.get("status_evidence_policy")
-    quality_mask_policy = value.get("quality_mask_policy")
-    quality_mask_lineage = value.get("quality_mask_lineage")
-    if (
-        not _is_sha256(actual)
-        or _canonical_hash(unsigned) != actual
-        or value.get("schema_version") != FULL_SCALE_MODEL_SCHEMA_VERSION
-        or value.get("model_kind") != "anomaly"
-        or value.get("model_version") != FULL_SCALE_MODEL_VERSION
-        or value.get("generalization_protocol") != "within-farm-leave-one-turbine-out-v1"
-        or value.get("prediction_truth_used") is not False
-        or not isinstance(features, list)
-        or not features
-        or not isinstance(profiles, list)
-        or not profiles
-        or farm not in FULL_SCALE_STAGE_ORDER
-        or not isinstance(status_policy, Mapping)
-        or not isinstance(quality_mask_policy, Mapping)
-        or not isinstance(quality_mask_lineage, Mapping)
-    ):
-        raise CareFullScaleError("full-scale model package identity is invalid")
-    expected_quality_mask_policy = _quality_mask_policy([str(item) for item in features])
-    if dict(quality_mask_policy) != expected_quality_mask_policy:
-        raise CareFullScaleError("full-scale model quality mask policy drifted")
+def _verify_mask_lineage(quality_mask_lineage: Mapping[str, Any], farm: str) -> None:
     lineage_hash = quality_mask_lineage.get("lineage_sha256")
     lineage_unsigned = {
         key: item for key, item in quality_mask_lineage.items() if key != "lineage_sha256"
@@ -431,20 +402,17 @@ def _verify_model_package(value: Mapping[str, Any]) -> None:
         ):
             raise CareFullScaleError("full-scale model quality mask event is invalid")
         seen_mask_events.add(event_id)
-    status_signal_columns = status_policy.get("corroboration_signal_columns")
-    if (
-        not isinstance(status_signal_columns, list)
-        or any(not isinstance(item, str) for item in status_signal_columns)
-        or any(item not in features for item in status_signal_columns)
-    ):
-        raise CareFullScaleError("full-scale model status evidence policy is malformed")
-    try:
-        expected_status_policy = status_evidence_policy(str(farm), status_signal_columns)
-    except CareContractError as exc:
-        raise CareFullScaleError(str(exc)) from exc
-    if dict(status_policy) != expected_status_policy:
-        raise CareFullScaleError("full-scale model status evidence policy drifted")
-    expected_length = len(features)
+
+
+def _nonnegative_count(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _verify_fold_profiles(
+    profiles: Sequence[object],
+    expected_length: int,
+    quality_mask_policy: Mapping[str, Any],
+) -> None:
     held_out: set[str] = set()
     for profile in profiles:
         if not isinstance(profile, Mapping):
@@ -462,31 +430,16 @@ def _verify_model_package(value: Mapping[str, Any]) -> None:
         quality_mask_counts = profile.get("quality_masked_train_feature_counts")
         quality_mask_event_count = profile.get("training_quality_mask_event_count")
         if (
-            not isinstance(usable_rows, int)
-            or isinstance(usable_rows, bool)
-            or usable_rows < 0
-            or not isinstance(trusted_rows, int)
-            or isinstance(trusted_rows, bool)
-            or trusted_rows < 0
-            or not isinstance(retained_rows, int)
-            or isinstance(retained_rows, bool)
-            or retained_rows < 0
-            or not isinstance(masked_rows, int)
-            or isinstance(masked_rows, bool)
-            or masked_rows < 0
-            or not isinstance(quality_masked_rows, int)
-            or isinstance(quality_masked_rows, bool)
-            or quality_masked_rows < 0
+            not _nonnegative_count(usable_rows)
+            or not _nonnegative_count(trusted_rows)
+            or not _nonnegative_count(retained_rows)
+            or not _nonnegative_count(masked_rows)
+            or not _nonnegative_count(quality_masked_rows)
             or quality_masked_rows > usable_rows
-            or not isinstance(quality_masked_values, int)
-            or isinstance(quality_masked_values, bool)
-            or quality_masked_values < 0
+            or not _nonnegative_count(quality_masked_values)
             or not isinstance(quality_mask_counts, list)
             or len(quality_mask_counts) != expected_length
-            or any(
-                not isinstance(item, int) or isinstance(item, bool) or item < 0
-                for item in quality_mask_counts
-            )
+            or not all(_nonnegative_count(item) for item in quality_mask_counts)
             or sum(quality_mask_counts) != quality_masked_values
             or profile.get("quality_mask_policy_sha256") != quality_mask_policy["policy_sha256"]
             or not _is_sha256(profile.get("training_quality_mask_lineage_sha256"))
@@ -509,6 +462,53 @@ def _verify_model_package(value: Mapping[str, Any]) -> None:
                 for item in values
             ):
                 raise CareFullScaleError(f"full-scale fold {asset} {name} is non-finite")
+
+
+def _verify_model_package(value: Mapping[str, Any]) -> None:
+    actual = value.get("model_package_sha256")
+    unsigned = {key: item for key, item in value.items() if key != "model_package_sha256"}
+    profiles = value.get("fold_profiles")
+    features = value.get("feature_columns")
+    farm = value.get("farm")
+    status_policy = value.get("status_evidence_policy")
+    quality_mask_policy = value.get("quality_mask_policy")
+    quality_mask_lineage = value.get("quality_mask_lineage")
+    if (
+        not _is_sha256(actual)
+        or _canonical_hash(unsigned) != actual
+        or value.get("schema_version") != FULL_SCALE_MODEL_SCHEMA_VERSION
+        or value.get("model_kind") != "anomaly"
+        or value.get("model_version") != FULL_SCALE_MODEL_VERSION
+        or value.get("generalization_protocol") != "within-farm-leave-one-turbine-out-v1"
+        or value.get("prediction_truth_used") is not False
+        or not isinstance(features, list)
+        or not features
+        or not isinstance(profiles, list)
+        or not profiles
+        or farm not in FULL_SCALE_STAGE_ORDER
+        or not isinstance(status_policy, Mapping)
+        or not isinstance(quality_mask_policy, Mapping)
+        or not isinstance(quality_mask_lineage, Mapping)
+    ):
+        raise CareFullScaleError("full-scale model package identity is invalid")
+    expected_quality_mask_policy = _quality_mask_policy([str(item) for item in features])
+    if dict(quality_mask_policy) != expected_quality_mask_policy:
+        raise CareFullScaleError("full-scale model quality mask policy drifted")
+    _verify_mask_lineage(quality_mask_lineage, farm)
+    status_signal_columns = status_policy.get("corroboration_signal_columns")
+    if (
+        not isinstance(status_signal_columns, list)
+        or any(not isinstance(item, str) for item in status_signal_columns)
+        or any(item not in features for item in status_signal_columns)
+    ):
+        raise CareFullScaleError("full-scale model status evidence policy is malformed")
+    try:
+        expected_status_policy = status_evidence_policy(str(farm), status_signal_columns)
+    except CareContractError as exc:
+        raise CareFullScaleError(str(exc)) from exc
+    if dict(status_policy) != expected_status_policy:
+        raise CareFullScaleError("full-scale model status evidence policy drifted")
+    _verify_fold_profiles(profiles, len(features), quality_mask_policy)
     _verify_license(value)
 
 
@@ -549,6 +549,101 @@ def _evaluate_resource_gate(
         "limits_passed": True,
         "violations": [],
     }
+
+
+def _verify_fold_artifacts(
+    *,
+    output_root: Path,
+    folds: Iterable[tuple[object, object]],
+    freeze_hash: str,
+    loaded_model_packages: Mapping[str, Mapping[str, Any]],
+    expected_profiles: Mapping[tuple[str, str], Mapping[str, Any]],
+    verified_prediction_by_event: Mapping[int, Mapping[str, Any]],
+    expected_event_ids: set[int],
+) -> None:
+    accounted: set[int] = set()
+    for reference, summary_item in folds:
+        if not isinstance(reference, Mapping) or not isinstance(summary_item, Mapping):
+            raise CareFullScaleError("full-scale fold reference is malformed")
+        fold = _load_json_reference(output_root, reference)
+        fold_hash = fold.get("document_sha256")
+        fold_unsigned = {key: item for key, item in fold.items() if key != "document_sha256"}
+        evaluation = fold.get("evaluation")
+        farm = str(fold.get("farm", ""))
+        held_out_asset = str(fold.get("held_out_asset_id", ""))
+        if (
+            fold.get("schema_version") != FULL_SCALE_FOLD_SCHEMA_VERSION
+            or _canonical_hash(fold_unsigned) != fold_hash
+            or fold.get("prediction_freeze_sha256") != freeze_hash
+            or fold.get("truth_read_after_prediction_freeze") is not True
+            or not isinstance(evaluation, Mapping)
+            or not isinstance(evaluation.get("run"), Mapping)
+            or evaluation["run"].get("generalization_protocol")
+            != "within-farm-leave-one-turbine-out-v1"
+            or farm not in loaded_model_packages
+            or fold.get("model_package_sha256")
+            != loaded_model_packages[farm]["model_package_sha256"]
+            or fold.get("quality_mask_policy") != loaded_model_packages[farm]["quality_mask_policy"]
+            or fold.get("fold_profile") != expected_profiles.get((farm, held_out_asset))
+        ):
+            raise CareFullScaleError("full-scale fold artifact identity is invalid")
+        try:
+            event_ids = {int(item) for item in summary_item.get("event_ids", [])}
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise CareFullScaleError("full-scale fold event IDs are malformed") from exc
+        if not event_ids.issubset(verified_prediction_by_event):
+            raise CareFullScaleError("full-scale fold prediction mask coverage is incomplete")
+        expected_prediction_quality_masks = [
+            {
+                "event_id": event_id,
+                "quality_mask_file_sha256": verified_prediction_by_event[event_id][
+                    "quality_mask_reference"
+                ]["file_sha256"],
+                "quality_mask_range_count": verified_prediction_by_event[event_id][
+                    "quality_mask_range_count"
+                ],
+                "quality_masked_prediction_feature_value_count": verified_prediction_by_event[
+                    event_id
+                ]["quality_masked_prediction_feature_value_count"],
+                "quality_masked_prediction_point_count": verified_prediction_by_event[event_id][
+                    "quality_masked_prediction_point_count"
+                ],
+            }
+            for event_id in sorted(event_ids)
+        ]
+        if fold.get("prediction_quality_masks") != expected_prediction_quality_masks:
+            raise CareFullScaleError("full-scale fold prediction mask lineage is invalid")
+        if accounted.intersection(event_ids):
+            raise CareFullScaleError("full-scale fold event coverage overlaps")
+        accounted.update(event_ids)
+        _verify_license(fold)
+    if accounted != expected_event_ids:
+        raise CareFullScaleError("full-scale fold artifacts do not cover every event")
+
+
+def _verify_release_gates(
+    value: Mapping[str, Any], resource_limits: FullScaleResourceLimits
+) -> None:
+    cross_farm = value.get("cross_farm_protocol")
+    release_gate = value.get("server_release_gate")
+    truth_boundary = value.get("truth_boundary")
+    operational = value.get("operational_policy")
+    if (
+        not isinstance(cross_farm, Mapping)
+        or cross_farm.get("status") != "disabled"
+        or cross_farm.get("human_review_ids") != []
+        or not isinstance(release_gate, Mapping)
+        or release_gate.get("frontend_or_json_override_allowed") is not False
+        or value.get("resource_policy") != resource_limits.to_document()
+        or not isinstance(truth_boundary, Mapping)
+        or truth_boundary.get("prediction_freeze_completed_before_truth_read") is not True
+        or truth_boundary.get("prediction_truth_available_to_training_or_calibration") is not False
+        or not isinstance(operational, Mapping)
+        or dict(operational) != _operational_policy(resource_limits)
+    ):
+        raise CareFullScaleError("full-scale release, resource, truth, or ontology gate is invalid")
+    _verify_operational_policy(operational)
+    _verify_license(value)
 
 
 def verify_full_scale_evaluation_manifest(
@@ -812,82 +907,16 @@ def verify_full_scale_evaluation_manifest(
     )
     if dict(resource_actual) != expected_resource_actual:
         raise CareFullScaleError("full-scale evaluation resource actual is invalid")
-    accounted: set[int] = set()
-    freeze_hash = freeze["freeze_sha256"]
-    for reference, summary_item in zip(fold_artifacts, fold_summaries, strict=True):
-        if not isinstance(reference, Mapping) or not isinstance(summary_item, Mapping):
-            raise CareFullScaleError("full-scale fold reference is malformed")
-        fold = _load_json_reference(output_root, reference)
-        fold_hash = fold.get("document_sha256")
-        fold_unsigned = {key: item for key, item in fold.items() if key != "document_sha256"}
-        evaluation = fold.get("evaluation")
-        farm = str(fold.get("farm", ""))
-        held_out_asset = str(fold.get("held_out_asset_id", ""))
-        if (
-            fold.get("schema_version") != FULL_SCALE_FOLD_SCHEMA_VERSION
-            or _canonical_hash(fold_unsigned) != fold_hash
-            or fold.get("prediction_freeze_sha256") != freeze_hash
-            or fold.get("truth_read_after_prediction_freeze") is not True
-            or not isinstance(evaluation, Mapping)
-            or evaluation.get("run", {}).get("generalization_protocol")
-            != "within-farm-leave-one-turbine-out-v1"
-            or farm not in loaded_model_packages
-            or fold.get("model_package_sha256")
-            != loaded_model_packages[farm]["model_package_sha256"]
-            or fold.get("quality_mask_policy") != _quality_mask_policy(features_by_farm[farm])
-            or fold.get("fold_profile") != expected_profiles.get((farm, held_out_asset))
-        ):
-            raise CareFullScaleError("full-scale fold artifact identity is invalid")
-        event_ids = {int(item) for item in summary_item.get("event_ids", [])}
-        if not event_ids.issubset(verified_prediction_by_event):
-            raise CareFullScaleError("full-scale fold prediction mask coverage is incomplete")
-        expected_prediction_quality_masks = [
-            {
-                "event_id": event_id,
-                "quality_mask_file_sha256": verified_prediction_by_event[event_id][
-                    "quality_mask_reference"
-                ]["file_sha256"],
-                "quality_mask_range_count": verified_prediction_by_event[event_id][
-                    "quality_mask_range_count"
-                ],
-                "quality_masked_prediction_feature_value_count": verified_prediction_by_event[
-                    event_id
-                ]["quality_masked_prediction_feature_value_count"],
-                "quality_masked_prediction_point_count": verified_prediction_by_event[event_id][
-                    "quality_masked_prediction_point_count"
-                ],
-            }
-            for event_id in sorted(event_ids)
-        ]
-        if fold.get("prediction_quality_masks") != expected_prediction_quality_masks:
-            raise CareFullScaleError("full-scale fold prediction mask lineage is invalid")
-        if accounted.intersection(event_ids):
-            raise CareFullScaleError("full-scale fold event coverage overlaps")
-        accounted.update(event_ids)
-        _verify_license(fold)
-    expected_event_ids = {int(event["event_id"]) for event in import_manifest["events"]}
-    if accounted != expected_event_ids:
-        raise CareFullScaleError("full-scale fold artifacts do not cover every event")
-    cross_farm = value.get("cross_farm_protocol")
-    release_gate = value.get("server_release_gate")
-    truth_boundary = value.get("truth_boundary")
-    operational = value.get("operational_policy")
-    if (
-        not isinstance(cross_farm, Mapping)
-        or cross_farm.get("status") != "disabled"
-        or cross_farm.get("human_review_ids") != []
-        or not isinstance(release_gate, Mapping)
-        or release_gate.get("frontend_or_json_override_allowed") is not False
-        or value.get("resource_policy") != resource_limits.to_document()
-        or not isinstance(truth_boundary, Mapping)
-        or truth_boundary.get("prediction_freeze_completed_before_truth_read") is not True
-        or truth_boundary.get("prediction_truth_available_to_training_or_calibration") is not False
-        or not isinstance(operational, Mapping)
-        or dict(operational) != _operational_policy(resource_limits)
-    ):
-        raise CareFullScaleError("full-scale release, resource, truth, or ontology gate is invalid")
-    _verify_operational_policy(operational)
-    _verify_license(value)
+    _verify_fold_artifacts(
+        output_root=output_root,
+        folds=zip(fold_artifacts, fold_summaries, strict=True),
+        freeze_hash=freeze["freeze_sha256"],
+        loaded_model_packages=loaded_model_packages,
+        expected_profiles=expected_profiles,
+        verified_prediction_by_event=verified_prediction_by_event,
+        expected_event_ids={int(event["event_id"]) for event in import_manifest["events"]},
+    )
+    _verify_release_gates(value, resource_limits)
 
 
 def resource_prediction_count() -> int:

@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, ValidationError, model_validator
 
 from windops_backend.agents.reasoning_contracts import AlternativeBundle
+from windops_backend.operations.workflow_eval_case_scoring import _candidate, _objects
 from windops_backend.operations.workflow_eval_contracts import (
     Identifier,
     LabelProvenance,
@@ -26,8 +27,6 @@ from windops_backend.operations.workflow_eval_inputs import load_input_bundle
 from windops_backend.operations.workflow_eval_knowledge import WorkflowKnowledgeAudit
 from windops_backend.operations.workflow_eval_run_evidence import read_run_file
 from windops_backend.operations.workflow_eval_scoring import (
-    _candidate,
-    _objects,
     read_report_send_declaration,
     score_run,
 )

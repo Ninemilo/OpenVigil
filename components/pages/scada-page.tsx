@@ -2,22 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Activity,
-  ArrowRight,
-  CalendarDays,
-  Download,
-  List,
-  Maximize2,
-  Minimize2,
-  RefreshCw,
-  Search,
-  Sparkles,
-} from "lucide-react";
+import { Activity, ArrowRight, CalendarDays, Download, RefreshCw, Sparkles } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
-import { Button, Card, CardHeader, EmptyState } from "@/components/ui/primitives";
+import { Button, Card, EmptyState } from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/data-display/status-badge";
-import { TimeSeriesChart, type TimeSeriesPoint } from "@/components/charts/time-series-chart";
 import { getTurbine, turbine023, windFarm } from "@/lib/farm-data";
 import { apiGet } from "@/lib/api-client";
 import {
@@ -26,57 +14,22 @@ import {
   type ScadaHistoryRange,
   type ScadaHistorySnapshot,
 } from "@/lib/scada-history";
-import type { ScadaSeries } from "@/lib/types";
 import { useRealtimeChannel } from "@/lib/use-realtime-channel";
 import { useProductionEvents } from "@/lib/use-production-events";
 import { cn } from "@/lib/utils";
-import { localizedMetricLabel } from "@/lib/ui-localization";
-
-interface LiveScadaValue {
-  readonly seriesId: string;
-  readonly turbineId: string;
-  readonly metric: string;
-  readonly value: number;
-  readonly quality: "good" | "uncertain" | "bad";
-  readonly isAnomaly: boolean;
-}
+import {
+  buildScadaRequest,
+  fallbackSnapshot,
+  selectScadaSeries,
+  signalState,
+  type ScadaDateWindow,
+} from "./scada-model";
+import { SignalPicker } from "./scada-signal-picker";
+import { CorrelatedTrends, MainTrend } from "./scada-trends";
 
 interface ScadaAsset {
   readonly id: string;
   readonly model: string;
-}
-
-const fallbackSnapshot = (turbineId: string): ScadaHistorySnapshot => ({
-  data: [],
-  meta: {
-    count: 0,
-    pointCount: 0,
-    turbineId,
-    range: "24H",
-    interval: "—",
-    startsAt: new Date(0).toISOString(),
-    endsAt: new Date(0).toISOString(),
-    snapshotAt: new Date(0).toISOString(),
-    deterministic: false,
-  },
-});
-
-function toChartData(
-  series: ScadaSeries,
-  range: ScadaHistorySnapshot["meta"]["range"],
-): TimeSeriesPoint[] {
-  return series.points.map((point) => ({
-    timestamp: new Date(point.timestamp).toLocaleString("zh-CN", {
-      month: range === "7D" || range === "30D" || range === "CUSTOM" ? "2-digit" : undefined,
-      day: range === "7D" || range === "30D" || range === "CUSTOM" ? "2-digit" : undefined,
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }),
-    value: point.value,
-    anomaly: point.isAnomaly,
-    aiEvent: Boolean(point.aiEvent),
-  }));
 }
 
 const snapshots = [
@@ -87,271 +40,6 @@ const snapshots = [
   { metric: "main-bearing-vibration-rms", name: "主轴承振动", unit: "mm/s", status: "治理范围内" },
 ] as const;
 
-const signalOrder: readonly string[] = [
-  "main-bearing-vibration-rms",
-  "main-bearing-temperature",
-  "active-power",
-  "wind-speed",
-  "rotor-speed",
-  "generator-temperature",
-  "gearbox-oil-temperature",
-  "tower-acceleration",
-];
-
-function signalRank(metric: string) {
-  const index = signalOrder.indexOf(metric);
-  return index === -1 ? signalOrder.length : index;
-}
-
-function SignalTrend({
-  series,
-  range,
-  height,
-  color,
-}: {
-  series: ScadaSeries;
-  range: ScadaHistorySnapshot["meta"]["range"];
-  height: number | string;
-  color: string;
-}) {
-  const points = useMemo(() => toChartData(series, range), [series, range]);
-  return (
-    <TimeSeriesChart
-      dashboard
-      data={points}
-      height={height}
-      signalColor={color}
-      unit={series.unit}
-      precision={series.precision}
-      threshold={series.thresholds[0]?.value}
-      primaryName={localizedMetricLabel(series.metric, series.label)}
-    />
-  );
-}
-
-function SignalPicker({
-  series,
-  selected,
-  onSelect,
-  quality,
-  source,
-}: {
-  series: readonly ScadaSeries[];
-  selected: ScadaSeries;
-  onSelect: (id: string) => void;
-  quality: number | null;
-  source: string;
-}) {
-  const [query, setQuery] = useState("");
-  const search = query.trim().toLowerCase();
-  const filtered = series
-    .filter((item) =>
-      [item.label, item.metric, localizedMetricLabel(item.metric, item.label)].some((text) =>
-        text.toLowerCase().includes(search),
-      ),
-    )
-    .sort((a, b) => signalRank(a.metric) - signalRank(b.metric));
-  return (
-    <Card className="signals-panel">
-      <div className="signals-panel__header">
-        <div>
-          <h2>测点变量</h2>
-          <p>SCADA 实时测点</p>
-        </div>
-        <span>{series.length} 个信号</span>
-      </div>
-      <label className="signal-search">
-        <Search size={14} />
-        <input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索测点名称…"
-          aria-label="搜索测点"
-        />
-      </label>
-      <div className="signal-list">
-        {filtered.length ? (
-          filtered.map((item) => {
-            const warning = signalState(item) === "warning";
-            const active = item.id === selected.id;
-            return (
-              <button
-                key={item.id}
-                aria-pressed={active}
-                className={cn(
-                  "signal-row",
-                  active && "signal-row--active",
-                  warning && "signal-row--warning",
-                )}
-                onClick={() => onSelect(item.id)}
-              >
-                <span className="signal-row__copy">
-                  <strong>{localizedMetricLabel(item.metric, item.label)}</strong>
-                  <small>{item.metric}</small>
-                </span>
-                <span className="signal-row__value">
-                  <strong>{item.currentValue.toFixed(item.precision)}</strong>
-                  <small>{item.unit}</small>
-                </span>
-                <i
-                  className="signal-quality"
-                  aria-label={warning ? "告警越限" : "正常"}
-                  role="img"
-                />
-              </button>
-            );
-          })
-        ) : (
-          <EmptyState
-            icon={<Search size={20} />}
-            title="没有匹配测点"
-            description="尝试搜索风速、功率、温度或清空条件。"
-            action={
-              <Button size="sm" onClick={() => setQuery("")}>
-                清空搜索
-              </Button>
-            }
-          />
-        )}
-      </div>
-      <div className="signals-panel__footer">
-        <span>数据质量 {quality === null ? "—" : quality.toFixed(2) + "%"}</span>
-        <span>{source}</span>
-      </div>
-    </Card>
-  );
-}
-
-function MainTrend({
-  selected,
-  range,
-}: {
-  selected: ScadaSeries;
-  range: ScadaHistorySnapshot["meta"]["range"];
-}) {
-  const [showLegend, setShowLegend] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [fullscreenError, setFullscreenError] = useState(false);
-  const name = localizedMetricLabel(selected.metric, selected.label);
-  const warning = signalState(selected) === "warning";
-  const threshold = selected.thresholds[0]?.value;
-  const lineColor = warning ? "#0ea5e9" : "#10b981";
-  useEffect(() => {
-    const sync = () => setFullscreen(document.fullscreenElement?.id === "scada-main-chart");
-    document.addEventListener("fullscreenchange", sync);
-    return () => document.removeEventListener("fullscreenchange", sync);
-  }, []);
-  async function toggleFullscreen() {
-    setFullscreenError(false);
-    try {
-      if (fullscreen) await document.exitFullscreen();
-      else await document.getElementById("scada-main-chart")?.requestFullscreen();
-    } catch {
-      setFullscreenError(true);
-    }
-  }
-  return (
-    <Card className="scada-main-chart" id="scada-main-chart">
-      <CardHeader
-        eyebrow={selected.metric.toUpperCase() + " · " + range}
-        title={name}
-        description={
-          <>
-            当前 {selected.currentValue.toFixed(selected.precision)} {selected.unit}
-            {threshold !== undefined && (
-              <>
-                {" "}
-                · 告警阈值 {threshold} {selected.unit}
-              </>
-            )}{" "}
-            · 正常范围 {selected.normalRange[0]}–{selected.normalRange[1]} {selected.unit}
-          </>
-        }
-        action={
-          <div className="chart-actions">
-            <StatusBadge
-              value={warning ? "warning" : "normal"}
-              label={warning ? "告警越限" : "运行正常"}
-            />
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-expanded={showLegend}
-              title="图例"
-              aria-label="图例"
-              onClick={() => setShowLegend((value) => !value)}
-            >
-              <List size={14} />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              title={fullscreen ? "退出全屏" : "全屏"}
-              aria-label={fullscreen ? "退出全屏" : "全屏"}
-              onClick={() => void toggleFullscreen()}
-            >
-              {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            </Button>
-          </div>
-        }
-      />
-      {fullscreenError && <p role="alert">浏览器无法切换全屏，请检查全屏权限。</p>}
-      {showLegend && (
-        <div className="scada-chart-context">
-          <span>
-            <i style={{ background: lineColor }} />
-            {name}
-          </span>
-          {threshold !== undefined && (
-            <span>
-              <i className="legend-line--threshold" />
-              告警阈值
-            </span>
-          )}
-          <span>
-            <i className="legend-marker--anomaly" />
-            异常点
-          </span>
-          <span>
-            <i style={{ background: lineColor }} />
-            AI 事件
-          </span>
-        </div>
-      )}
-      <SignalTrend series={selected} height="var(--trend-height)" color={lineColor} range={range} />
-    </Card>
-  );
-}
-
-function signalState(series: ScadaSeries) {
-  const warning = series.thresholds.some((threshold) =>
-    threshold.direction === "above"
-      ? series.currentValue >= threshold.value
-      : series.currentValue <= threshold.value,
-  );
-  return warning ? "warning" : "normal";
-}
-
-function correlation(left: ScadaSeries | undefined, right: ScadaSeries | undefined): number | null {
-  if (!left || !right) return null;
-  const count = Math.min(left.points.length, right.points.length);
-  if (count < 2) return null;
-  const leftValues = left.points.slice(-count).map((point) => point.value);
-  const rightValues = right.points.slice(-count).map((point) => point.value);
-  const leftMean = leftValues.reduce((sum, value) => sum + value, 0) / count;
-  const rightMean = rightValues.reduce((sum, value) => sum + value, 0) / count;
-  const numerator = leftValues.reduce(
-    (sum, value, index) => sum + (value - leftMean) * (rightValues[index] - rightMean),
-    0,
-  );
-  const denominator = Math.sqrt(
-    leftValues.reduce((sum, value) => sum + (value - leftMean) ** 2, 0) *
-      rightValues.reduce((sum, value) => sum + (value - rightMean) ** 2, 0),
-  );
-  return denominator === 0 ? null : numerator / denominator;
-}
-
 export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" }) {
   const queryClient = useQueryClient();
   const [turbineId, setTurbineId] = useState(runtimeMode === "demo" ? turbine023.id : "");
@@ -359,7 +47,7 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
   const [customOpen, setCustomOpen] = useState(false);
   const [customFrom, setCustomFrom] = useState("2026-08-06");
   const [customTo, setCustomTo] = useState("2026-08-13");
-  const [customWindow, setCustomWindow] = useState<{ from: string; to: string } | null>(null);
+  const [customWindow, setCustomWindow] = useState<ScadaDateWindow | null>(null);
   const assetQuery = useQuery({
     queryKey: ["scada-assets", runtimeMode],
     queryFn: ({ signal }) =>
@@ -382,28 +70,20 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
     runtimeMode === "demo" && isLive && turbineId === turbine023.id,
   );
   const streamStatus = scadaStream.status;
-  const liveFrame = scadaStream.frame;
-
-  // Demo archives have fixed windows. Request the shortest one covering the start date.
-  const from = customWindow ? Date.parse(customWindow.from + "T00:00:00+08:00") : null;
-  const to = customWindow ? Date.parse(customWindow.to + "T23:59:59+08:00") : null;
-  const archiveDays = from === null ? 0 : (Date.parse(windFarm.lastUpdatedAt) - from) / 86_400_000;
-  const requestRange = !customWindow
-    ? range
-    : runtimeMode === "production" || archiveDays <= 1
-      ? "24H"
-      : archiveDays <= 7
-        ? "7D"
-        : "30D";
-  const queryParameters = new URLSearchParams({ turbineId, range: requestRange });
-  if (customWindow) {
-    queryParameters.set("from", `${customWindow.from}T00:00:00+08:00`);
-    queryParameters.set("to", `${customWindow.to}T23:59:59+08:00`);
-  }
+  const liveFrame = isLive ? scadaStream.frame : null;
+  const { endpoint, requestRange, demoWindow } = useMemo(
+    () =>
+      buildScadaRequest(
+        turbineId,
+        range,
+        customWindow,
+        runtimeMode === "demo" ? windFarm.lastUpdatedAt : null,
+      ),
+    [turbineId, range, customWindow, runtimeMode],
+  );
   const scadaQuery = useQuery({
     queryKey: ["scada-history", turbineId, range, customWindow, runtimeMode],
-    queryFn: ({ signal }) =>
-      apiGet<ScadaHistorySnapshot>(`/api/scada-history?${queryParameters}`, signal),
+    queryFn: ({ signal }) => apiGet<ScadaHistorySnapshot>(endpoint, signal),
     initialData:
       runtimeMode === "demo" ? () => getScadaHistory(requestRange, turbineId) : undefined,
     enabled: Boolean(turbineId),
@@ -425,42 +105,10 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
     },
   });
   const scadaSnapshot = scadaQuery.data ?? fallbackSnapshot(turbineId);
-  const availableSeries = useMemo(() => {
-    const seriesForAsset = scadaSnapshot.data.filter(
-      (item) => item.turbineId === turbineId && item.points.length > 0,
-    );
-    if (runtimeMode === "demo" && from !== null && to !== null) {
-      return seriesForAsset.flatMap((item) => {
-        const points = item.points.filter((point) => {
-          const time = Date.parse(point.timestamp);
-          return time >= from && time <= to;
-        });
-        const last = points.at(-1);
-        return last ? [{ ...item, points, currentValue: last.value }] : [];
-      });
-    }
-    if (!isLive || !liveFrame || !Array.isArray(liveFrame.data.values)) return seriesForAsset;
-    const values = liveFrame.data.values as readonly LiveScadaValue[];
-    const bySeries = new Map(values.map((value) => [value.seriesId, value]));
-    return seriesForAsset.map((series) => {
-      const update = bySeries.get(series.id);
-      if (!update || update.turbineId !== turbineId) return series;
-      return {
-        ...series,
-        currentValue: update.value,
-        points: [
-          ...series.points.slice(-11),
-          {
-            timestamp: liveFrame.emittedAt,
-            value: update.value,
-            quality: update.quality,
-            isAnomaly: update.isAnomaly,
-            aiEvent: null,
-          },
-        ],
-      };
-    });
-  }, [liveFrame, isLive, runtimeMode, scadaSnapshot.data, from, to, turbineId]);
+  const availableSeries = useMemo(
+    () => selectScadaSeries(scadaSnapshot.data, turbineId, demoWindow, liveFrame),
+    [scadaSnapshot.data, turbineId, demoWindow, liveFrame],
+  );
   const initial =
     availableSeries.find((item) => item.metric === "main-bearing-vibration-rms") ??
     availableSeries[0];
@@ -502,18 +150,6 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
         });
   const missionId = runtimeMode === "demo" ? getTurbine(turbineId)?.currentMissionId : null;
   const selected = availableSeries.find((item) => item.id === selectedId) ?? initial;
-  const bearingVibration = availableSeries.find(
-    (item) => item.metric === "main-bearing-vibration-rms",
-  );
-  const bearingTemperature = availableSeries.find(
-    (item) => item.metric === "main-bearing-temperature",
-  );
-  const anomalyScore = availableSeries.find((item) => item.metric === "anomaly-score");
-  const correlationScore = correlation(bearingTemperature, bearingVibration);
-  const allPoints = availableSeries.flatMap((series) => series.points);
-  const goodQualityPercent = allPoints.length
-    ? (allPoints.filter((point) => point.quality === "good").length / allPoints.length) * 100
-    : null;
 
   function exportCsv() {
     if (!selected) return;
@@ -763,46 +399,7 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
             <section className="scada-layout">
               <div className="scada-chart-stack">
                 <MainTrend selected={selected} range={displayRange} />
-                <Card className="scada-correlation">
-                  <CardHeader
-                    title="关联信号趋势"
-                    description="主轴承温度与振动异常的时间相关性"
-                    action={
-                      <StatusBadge
-                        value="info"
-                        label={"相关度 " + (correlationScore?.toFixed(2) ?? "—")}
-                      />
-                    }
-                  />
-                  {bearingTemperature && anomalyScore ? (
-                    <div className="correlation-chart-grid">
-                      <div>
-                        <strong>主轴承温度 ({bearingTemperature.unit})</strong>
-                        <SignalTrend
-                          series={bearingTemperature}
-                          height={62}
-                          range={displayRange}
-                          color="#f59e0b"
-                        />
-                      </div>
-                      <div>
-                        <strong>异常得分 (Anomaly Score)</strong>
-                        <SignalTrend
-                          series={anomalyScore}
-                          height={62}
-                          range={displayRange}
-                          color="#f43f5e"
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <EmptyState
-                      icon={<Activity size={20} />}
-                      title="关联信号不足"
-                      description="需要主轴承温度和异常得分测点后才能计算关联趋势。"
-                    />
-                  )}
-                </Card>
+                <CorrelatedTrends availableSeries={availableSeries} displayRange={displayRange} />
                 {missionId ? (
                   <section className="card event-ribbon">
                     <span className="event-ribbon__icon">
@@ -832,7 +429,6 @@ export function ScadaPage({ runtimeMode }: { runtimeMode: "demo" | "production" 
                 series={availableSeries}
                 selected={selected}
                 onSelect={setSelectedId}
-                quality={goodQualityPercent}
                 source={selected.sourceId || (isProduction ? "—" : "SCADA Gateway 01")}
               />
             </section>

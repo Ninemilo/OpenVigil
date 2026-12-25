@@ -17,8 +17,8 @@ from typing import Literal, Self, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from windops_backend.document_worker_health import HEARTBEAT_TTL_SECONDS
-from windops_backend.operations.load_documents import DocumentBatchResult
-from windops_backend.operations.load_runner import _quiet_transport, _settle
+from windops_backend.operations.load_document_contracts import DocumentBatchResult
+from windops_backend.operations.load_transport import _quiet_transport, _settle
 from windops_backend.outbox import OUTBOX_LEASE
 
 Scenario = Literal["offline_then_resume", "claim_loss_then_recover"]

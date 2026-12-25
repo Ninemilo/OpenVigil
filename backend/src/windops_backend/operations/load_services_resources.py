@@ -25,7 +25,7 @@ from windops_backend.operations.load_resources import (
     read_process,
     register_process,
 )
-from windops_backend.operations.load_runner import _quiet_transport, _settle
+from windops_backend.operations.load_transport import _quiet_transport, _settle
 
 ContainerRole = Literal["postgres", "redis", "minio", "neo4j"]
 ROLES = frozenset({"postgres", "redis", "minio", "neo4j"})

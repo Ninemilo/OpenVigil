@@ -92,7 +92,9 @@ test("command intent, scoped pages, honest controls and accessible drawers are s
     missionsPage,
     workOrdersPage,
     scadaPage,
+    scadaTrends,
     decisionPage,
+    decisionApproval,
     windFarmPage,
     agentPage,
     agentTable,
@@ -113,11 +115,17 @@ test("command intent, scoped pages, honest controls and accessible drawers are s
       source("components/pages/work-order-drawer.tsx"),
       source("components/pages/work-order-support.tsx"),
       source("components/pages/field-task-evidence.tsx"),
+      source("components/pages/use-field-evidence-sync.ts"),
+      source("components/pages/field-task-completion-form.tsx"),
+      source("components/pages/field-conflict-evidence.tsx"),
+      source("components/pages/field-evidence-support.ts"),
       source("lib/field-evidence-command.ts"),
       source("lib/field-evidence-store.ts"),
     ]).then((parts) => parts.join("\n")),
     source("components/pages/scada-page.tsx"),
+    source("components/pages/scada-trends.tsx"),
     source("components/pages/decision-center-page.tsx"),
+    source("components/pages/use-decision-approval.ts"),
     source("components/pages/wind-farm-page.tsx"),
     Promise.all([
       source("components/pages/agent-control-page.tsx"),
@@ -158,16 +166,24 @@ test("command intent, scoped pages, honest controls and accessible drawers are s
   assert.match(workOrdersPage, /不会假创建工单/);
   assert.match(missionsPage, /\.get\("turbineId"\)/);
   assert.match(missionsPage, /不会假启动 Agent 流程/);
-  assert.match(scadaPage, /requestFullscreen/);
+  assert.match(scadaPage, /<MainTrend/);
+  assert.match(scadaPage, /<SignalPicker/);
+  assert.match(scadaTrends, /requestFullscreen/);
   assert.match(decisionPage, /setShowAllEvidence/);
-  assert.match(decisionPage, /\/api\/backend\/missions\//);
-  assert.match(decisionPage, /expected_revision/);
-  assert.match(decisionPage, /selected_alternative_id/);
+  assert.match(decisionPage, /useDecisionApproval\(/);
+  assert.match(decisionPage, /<AlternativeCard/);
+  assert.match(decisionPage, /<SelectedPlan/);
+  assert.match(decisionApproval, /\/api\/backend\/missions\//);
+  assert.match(decisionApproval, /expected_revision/);
+  assert.match(decisionApproval, /selected_alternative_id/);
   assert.match(decisionPage, /productionMode/);
   assert.match(windFarmPage, /aria-label="风场高级筛选"/);
   assert.match(windFarmPage, /仅已配置坐标/);
   assert.match(windFarmPage, /清除高级筛选/);
-  assert.match(windFarmPage, /当前筛选下没有可绘制的拓扑节点/);
+  assert.match(windFarmPage, /<TurbineDrawer/);
+  assert.match(windFarmPage, /<TurbineTopology/);
+  const windFarmViews = await source("components/pages/wind-farm-views.tsx");
+  assert.match(windFarmViews, /当前筛选下没有可绘制的拓扑节点/);
   assert.match(agentPage, /scrollIntoView/);
   assert.match(agentPage, /toolTest\.mutate/);
   assert.match(agentPage, /<AgentControlTable/);
@@ -189,7 +205,7 @@ test("command intent, scoped pages, honest controls and accessible drawers are s
 
 test("all five drawers use the shared accessible dialog", async () => {
   const drawerFiles = [
-    "components/pages/wind-farm-page.tsx",
+    "components/pages/wind-farm-drawer.tsx",
     "components/pages/alarm-center-drawer.tsx",
     "components/pages/work-order-drawer.tsx",
     "components/pages/agent-control-drawer.tsx",
@@ -201,13 +217,13 @@ test("all five drawers use the shared accessible dialog", async () => {
 });
 
 test("production branches never render fixture drawer, approval, summary, or diagnosis data", async () => {
-  const [alarmPage, decisionPage, missionPage, diagnosisPage] = await Promise.all([
+  const [alarmPage, decisionApproval, missionPage, diagnosisPage] = await Promise.all([
     Promise.all([
       source("components/pages/alarm-center-page.tsx"),
       source("components/pages/alarm-center-drawer.tsx"),
       source("components/pages/alarm-center-support.tsx"),
     ]).then((parts) => parts.join("\n")),
-    source("components/pages/decision-center-page.tsx"),
+    source("components/pages/use-decision-approval.ts"),
     missionCenterSource(),
     Promise.all([
       source("components/pages/diagnosis-center-page.tsx"),
@@ -232,10 +248,10 @@ test("production branches never render fixture drawer, approval, summary, or dia
   assert.match(alarmPage, /不会展示演示诊断结论/);
 
   // F2: 生产审批意见必须显式输入，演示文案不得进入生产 POST。
-  assert.match(decisionPage, /productionMode \? "" : "同意执行方案 B/);
-  assert.match(decisionPage, /不会代入演示文案/);
-  assert.match(decisionPage, /productionMode && comment\.trim\(\)\.length < 3/);
-  assert.match(decisionPage, /reason: comment\.trim\(\)/);
+  assert.match(decisionApproval, /productionMode \? "" : "同意执行方案 B/);
+  assert.match(decisionApproval, /不会代入演示文案/);
+  assert.match(decisionApproval, /productionMode && comment\.trim\(\)\.length < 3/);
+  assert.match(decisionApproval, /reason: comment\.trim\(\)/);
 
   // F3: Mission 汇总区在 production 下统计真实 Mission 数据，不读 fixture agents。
   assert.match(missionPage, /const participatingAgentCount =/);

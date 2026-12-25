@@ -22,7 +22,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from windops_backend.config import Settings
-from windops_backend.operations.load_runner import _strict_json
 from windops_backend.operations.load_services_settings import (
     ROLES,
     Role,
@@ -30,6 +29,7 @@ from windops_backend.operations.load_services_settings import (
     services_settings,
 )
 from windops_backend.operations.load_software import ROOT, validate_run_directory
+from windops_backend.operations.load_transport import _strict_json
 from windops_backend.operations.report_io import write_new_json
 
 RUNTIME_SCHEMA = "openvigil.load-services-runtime.v1"

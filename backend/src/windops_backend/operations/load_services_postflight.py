@@ -31,12 +31,14 @@ from windops_backend.models import ReadAccessAudit
 from windops_backend.operations.load_dataset import USER_SCOPES
 from windops_backend.operations.load_document_evidence import (
     MAX_DOCUMENTS,
-    OwnedDocumentEvidenceSpec,
     _bounded_rows,
+)
+from windops_backend.operations.load_document_receipt import (
+    OwnedDocumentEvidenceSpec,
     _document_receipt,
 )
-from windops_backend.operations.load_runner import _loopback_origin, _quiet_transport, _settle
 from windops_backend.operations.load_services_settings import SUBJECTS
+from windops_backend.operations.load_transport import _loopback_origin, _quiet_transport, _settle
 from windops_backend.read_audit import minimized_read_metadata
 
 MIB = 1024 * 1024

@@ -13,10 +13,10 @@ from pypdf import PdfReader
 from windops_backend.document_parse_models import verify_model_bundle
 from windops_backend.operations.load_contracts import LoadProfile
 from windops_backend.operations.load_dataset import canonical_hash
-from windops_backend.operations.load_documents import DocumentInput, new_document_id
-from windops_backend.operations.load_runner import _strict_json
+from windops_backend.operations.load_document_contracts import DocumentInput, new_document_id
 from windops_backend.operations.load_services_server import checked_workspace_path
 from windops_backend.operations.load_software import ROOT
+from windops_backend.operations.load_transport import _strict_json
 
 
 class PlannedDocument(BaseModel):

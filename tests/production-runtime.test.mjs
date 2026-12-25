@@ -116,6 +116,45 @@ globalThis.fetch = async (input, init) => {
   return platformFetch(input, init);
 };
 
+test("concurrent worker requests keep their own backend and release expectations", async () => {
+  const configs = await Promise.all(
+    ["east", "west"].map((site) =>
+      runWithWorkerEnv(
+        {
+          ...productionEnvironment,
+          WINDOPS_BACKEND_BASE_URL: `https://${site}.example`,
+          WINDOPS_BACKEND_EXPECTED_RELEASE_ID: `release-${site}`,
+        },
+        async () => {
+          await Promise.resolve();
+          const { baseUrl, expectedReleaseId } = requireProductionBackend();
+          return [baseUrl, expectedReleaseId];
+        },
+      ),
+    ),
+  );
+  assert.deepEqual(configs, [
+    ["https://east.example", "release-east"],
+    ["https://west.example", "release-west"],
+  ]);
+});
+
+test("gateway rejects an oversized body without a declared length before forwarding", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => backendJson({}));
+  const request = new Request("https://console.example/api/backend/missions", {
+    method: "POST",
+    headers: { "oai-authenticated-user-id": "operator" },
+    body: new Uint8Array(2 * 1024 * 1024 + 1),
+  });
+  assert.equal(request.headers.has("content-length"), false);
+  const response = await runWithWorkerEnv(productionEnvironment, () =>
+    proxyProductionBackendRequest(request, "/api/v1/missions"),
+  );
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).error.code, "BACKEND_REQUEST_TOO_LARGE");
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test("predictive inference uses the explicit gateway timeout contract", () => {
   assert.equal(PREDICTIVE_ASSESSMENT_RUN_TIMEOUT_MS, 30_000);
   assert.equal(

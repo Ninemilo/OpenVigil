@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from windops_backend.benchmarks.care.evaluation import (
-    CareOfflineEvaluationError,
+from windops_backend.benchmarks.care.evaluation_artifact import CareOfflineEvaluationError
+from windops_backend.benchmarks.care.evaluation_model import (
     score_offline_model_package,
     verify_offline_model_package,
 )
-from windops_backend.benchmarks.care.importer import verify_minimal_import_manifest
+from windops_backend.benchmarks.care.minimal_import_contract import verify_minimal_import_manifest
 from windops_backend.benchmarks.care.online_contract import (
     ONLINE_ALERT_POLICY_ID,
     ONLINE_ALERT_POLICY_VERSION,

@@ -26,7 +26,7 @@ from windops_backend.benchmarks.care.contract import (
     build_care_contract,
     verify_care_contract,
 )
-from windops_backend.benchmarks.care.quality import (
+from windops_backend.benchmarks.care.quality_contract import (
     build_quality_contract,
     verify_quality_contract,
 )

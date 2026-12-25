@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import importlib.metadata
 import json
 import os
-import platform
 import re
 import secrets
 import shutil
@@ -39,6 +37,7 @@ from windops_backend.operations.load_dataset import (
     seed_dataset,
     validate_turbines,
 )
+from windops_backend.operations.load_environment import host_environment, installed_package_versions
 from windops_backend.operations.load_resources import (
     ProcessIdentity,
     ProcessResourceSampler,
@@ -353,23 +352,15 @@ async def execute_software(profile: LoadProfile) -> tuple[Path, dict[str, Any]]:
             dataset = await seed_dataset(database, max(90, profile.history_rows))
         report["dataset"] = dataset
         oracle = HistoryOracle(dataset["history_rows"])
-        environment = {
-            "os": platform.system(),
-            "release": platform.release(),
-            "machine": platform.machine(),
-            "logical_cpus": os.cpu_count(),
-            "python": platform.python_version(),
-            "sqlite": sqlite3.sqlite_version,
-            "host_sha256": canonical_hash(platform.node()),
-            "processor": platform.processor(),
-            "workers": 1,
-            "tls": False,
-            "audit": "database",
-            "rate_limiter": False,
-        }
-        packages = {
-            dist.metadata["Name"]: dist.version for dist in importlib.metadata.distributions()
-        }
+        environment = host_environment()
+        environment.update(
+            sqlite=sqlite3.sqlite_version,
+            workers=1,
+            tls=False,
+            audit="database",
+            rate_limiter=False,
+        )
+        packages = installed_package_versions()
         report.update(
             environment=environment,
             runtime_packages=packages,

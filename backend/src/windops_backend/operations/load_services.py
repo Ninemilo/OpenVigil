@@ -8,10 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import importlib.metadata
 import json
-import os
-import platform
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
@@ -21,21 +18,22 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from windops_backend.operations.load_backlog import BacklogCallbacks, BacklogLimits, run_backlog
+from windops_backend.operations.load_backlog import (
+    BacklogCallbacks,
+    BacklogLimits,
+    Scenario,
+    run_backlog,
+)
 from windops_backend.operations.load_contracts import (
-    MIN_TAIL_SAMPLES,
     LoadProfile,
-    ResourceObservation,
     RunIdentity,
     evaluate_budget_measurements,
     evaluate_workload,
-    nearest_rank,
     profile_sha256,
     summarize_samples,
 )
 from windops_backend.operations.load_dataset import canonical_hash
 from windops_backend.operations.load_document_evidence import (
-    OwnedDocumentEvidenceSpec,
     collect_document_evidence,
 )
 from windops_backend.operations.load_documents import (
@@ -44,6 +42,7 @@ from windops_backend.operations.load_documents import (
     DocumentInput,
     run_document_batch,
 )
+from windops_backend.operations.load_environment import host_environment, installed_package_versions
 from windops_backend.operations.load_resources import register_process
 from windops_backend.operations.load_runner import AllowedGet, LoadRunResult, PrivateUser, run_load
 from windops_backend.operations.load_services_controls import (
@@ -62,6 +61,13 @@ from windops_backend.operations.load_services_inputs import (
     input_identity,
     prepare_inputs,
     validate_plan,
+)
+from windops_backend.operations.load_services_reporting import document_summary as document_summary
+from windops_backend.operations.load_services_reporting import (
+    evidence_manifest as evidence_manifest,
+)
+from windops_backend.operations.load_services_reporting import (
+    resource_observation as resource_observation,
 )
 from windops_backend.operations.load_services_resources import (
     ContainerIdentity,
@@ -124,92 +130,6 @@ def read_routes(profile: LoadProfile, oracle: ServicesDatasetOracle) -> list[All
                 )
             )
     return routes
-
-
-def evidence_manifest(
-    inputs: ServicesInputs,
-    documents: dict[str, DocumentInput],
-    batches: dict[str, DocumentBatchResult],
-    *,
-    workload: str | None = None,
-    expect_accepted: bool = False,
-) -> tuple[OwnedDocumentEvidenceSpec, ...]:
-    observed = {d.document_id: d.accepted for batch in batches.values() for d in batch.documents}
-    result = []
-    for planned in inputs.documents:
-        if workload is not None and planned.workload != workload:
-            continue
-        item = documents[planned.alias]
-        accepted = observed.get(item.document_id, True if expect_accepted else False)
-        result.append(
-            OwnedDocumentEvidenceSpec(
-                document_alias=planned.alias,
-                document_id=item.document_id,
-                artifact_sha256=item.artifact_sha256,
-                document_version=item.document_version,
-                tenant_id=item.tenant_id,
-                wind_farm_id=item.wind_farm_id,
-                turbine_id=item.turbine_id,
-                submission="accepted"
-                if accepted is True
-                else "submission_unknown"
-                if accepted is None
-                else "not_accepted",
-                embedding_provider="deterministic_test",
-                embedding_model="sha256-token-projection-v1",
-                embedding_dimensions=1536,
-                expected_passages=planned.expected_passages,
-            )
-        )
-    return tuple(result)
-
-
-def document_summary(batch: DocumentBatchResult, planned: int) -> dict[str, Any]:
-    durations = []
-    for document in batch.documents:
-        start = document.stages[0].started_monotonic
-        finish = document.stages[-1].finished_monotonic
-        if document.outcome == "indexed" and start is not None and finish is not None:
-            durations.append((finish - start) * 1000)
-    indexed = sum(d.outcome == "indexed" for d in batch.documents)
-    tail_observed = len(durations) >= MIN_TAIL_SAMPLES
-    return {
-        "unit": "document_source_validation_through_index_observed_ms",
-        "planned": planned,
-        "indexed": indexed,
-        "non_success": planned - indexed,
-        "error_rate": (planned - indexed) / planned,
-        "observed_success_durations_ms": durations,
-        "p95_ms": nearest_rank(durations, 0.95) if tail_observed else None,
-        "p99_ms": nearest_rank(durations, 0.99) if tail_observed else None,
-        "tail_evidence": "observed" if tail_observed else "insufficient_samples",
-        "maximum_response_bytes": max(
-            (
-                sample.response_bytes
-                for sample in batch.http_samples
-                if sample.response_bytes is not None
-            ),
-            default=None,
-        ),
-        "http_requests": len(batch.http_samples),
-        "qualified": False,
-    }
-
-
-def resource_observation(raw: dict[str, Any]) -> ResourceObservation:
-    peaks = [
-        p["observed_peak_rss_bytes"]
-        for p in raw["processes"]
-        if p["observed_peak_rss_bytes"] is not None
-    ]
-    observed = raw["process_rss"]["complete_observation_slots"]
-    return ResourceObservation(
-        available=bool(peaks and observed),
-        expected_samples=raw["expected_slot_count"],
-        observed_samples=observed,
-        peak_process_rss_bytes=max(peaks) if peaks else None,
-        peak_total_rss_bytes=raw["process_rss"]["observed_peak_total_bytes"],
-    )
 
 
 class _Measurement:
@@ -297,6 +217,98 @@ class _Measurement:
         }
         return result
 
+    async def _run_reads(self) -> None:
+        remaining = self.remaining()
+        workloads = tuple(w for w in self.profile.workloads if w in {"queries", "history"})
+        subprofile = LoadProfile.model_validate_json(
+            self.profile.model_copy(
+                update={
+                    "workloads": workloads,
+                    "budgets": tuple(b for b in self.profile.budgets if b.workload in workloads),
+                    "maximum_duration_seconds": remaining,
+                    "request_timeout_seconds": min(remaining, self.profile.request_timeout_seconds),
+                    "maximum_requests": self.read_plan,
+                }
+            ).model_dump_json()
+        )
+        result = await run_load(
+            origin=self.runtime.origin,
+            users=self.runtime.users,
+            routes=self.routes,
+            profile=subprofile,
+            cancel_event=self.cancel,
+            verify=self.runtime.verify,
+        )
+        self.read_result = result
+        self.report["read_samples"] = [s.model_dump(mode="json") for s in result.samples]
+        self.report["read_scheduler"] = {
+            "planned": result.planned_requests,
+            "elapsed_seconds": result.elapsed_seconds,
+            "cleanup_passed": result.cleanup_passed,
+            "stop_reason": result.stop_reason,
+            "max_observed_inflight": result.max_observed_inflight,
+        }
+        for workload in workloads:
+            self.report["workloads"][workload] = {"status": "observed"}
+        if (
+            not result.cleanup_passed
+            or result.stop_reason
+            or any(s.outcome != "success" for s in result.samples)
+        ):
+            self.report["failure_codes"].append("read_workload_incomplete")
+        if result.stop_reason is not None:
+            self.cancel.set()
+
+    async def _run_backlog(self, scenario: Scenario) -> None:
+        self.remaining()
+        self.http = ServicesHttp(
+            origin=self.runtime.origin,
+            users=self.runtime.users,
+            verify=self.runtime.verify,
+            maximum_requests=self.health_cap,
+        )
+        observers = OwnedEvidenceObservers(
+            self.runtime.factory(),
+            evidence_manifest(
+                self.inputs,
+                self.documents,
+                self.batches,
+                workload="backlog",
+                expect_accepted=True,
+            ),
+        )
+
+        async def health() -> Any:
+            if self.http is None:
+                raise RuntimeError("HEALTH_OBSERVER_UNAVAILABLE")
+            return await read_health(self.http, scope_verified=True)
+
+        async def batch(hook: Callable[[], Awaitable[None]]) -> DocumentBatchResult:
+            return await self.batch("backlog", hook)
+
+        result_backlog = await run_backlog(
+            scenario=scenario,
+            planned_documents=sum(d.workload == "backlog" for d in self.inputs.documents),
+            callbacks=BacklogCallbacks(
+                current_worker=self.runtime.current_document_worker,
+                read_health=health,
+                stop_worker=self.runtime.stop_document_worker,
+                start_worker=self.runtime.start_document_worker,
+                run_documents=batch,
+                read_claim=observers.read_claim,
+                verify_offline_documents=observers.verify_offline_documents,
+                verify_recovery=observers.verify_recovery,
+            ),
+            # Registration uses the declared phase ceiling. The enclosing
+            # timeout and every document call still use the actual global
+            # remainder; rounding below 180/600 must not invalidate it.
+            limits=BacklogLimits(maximum_total_seconds=self.profile.maximum_duration_seconds),
+            cancel_event=self.cancel,
+        )
+        self.report["backlog"] = result_backlog.to_dict()
+        if result_backlog.outcome != "success" or not result_backlog.task_cleanup_passed:
+            self.report["failure_codes"].append("backlog_incomplete")
+
     async def run(self) -> None:
         if self.started is None:
             raise RuntimeError("RESOURCE_WINDOW_NOT_STARTED")
@@ -304,106 +316,14 @@ class _Measurement:
         # sample consumes it, so all HTTP work ends inside the sampled window.
         async with asyncio.timeout(self.remaining()) as deadline:
             if self.routes:
-                remaining = self.remaining()
-                workloads = tuple(w for w in self.profile.workloads if w in {"queries", "history"})
-                subprofile = LoadProfile.model_validate_json(
-                    self.profile.model_copy(
-                        update={
-                            "workloads": workloads,
-                            "budgets": tuple(
-                                b for b in self.profile.budgets if b.workload in workloads
-                            ),
-                            "maximum_duration_seconds": remaining,
-                            "request_timeout_seconds": min(
-                                remaining, self.profile.request_timeout_seconds
-                            ),
-                            "maximum_requests": self.read_plan,
-                        }
-                    ).model_dump_json()
-                )
-                result = await run_load(
-                    origin=self.runtime.origin,
-                    users=self.runtime.users,
-                    routes=self.routes,
-                    profile=subprofile,
-                    cancel_event=self.cancel,
-                    verify=self.runtime.verify,
-                )
-                self.read_result = result
-                self.report["read_samples"] = [s.model_dump(mode="json") for s in result.samples]
-                self.report["read_scheduler"] = {
-                    "planned": result.planned_requests,
-                    "elapsed_seconds": result.elapsed_seconds,
-                    "cleanup_passed": result.cleanup_passed,
-                    "stop_reason": result.stop_reason,
-                    "max_observed_inflight": result.max_observed_inflight,
-                }
-                for workload in workloads:
-                    self.report["workloads"][workload] = {"status": "observed"}
-                if (
-                    not result.cleanup_passed
-                    or result.stop_reason
-                    or any(s.outcome != "success" for s in result.samples)
-                ):
-                    self.report["failure_codes"].append("read_workload_incomplete")
-                if result.stop_reason is not None:
-                    self.cancel.set()
+                await self._run_reads()
             if "document_batch" in self.profile.workloads:
                 self.remaining()
                 batch_result = await self.batch("document_batch")
                 if not batch_result.completed or not batch_result.cleanup_passed:
                     self.report["failure_codes"].append("document_batch_incomplete")
             if self.inputs.backlog_mode is not None:
-                self.remaining()
-                self.http = ServicesHttp(
-                    origin=self.runtime.origin,
-                    users=self.runtime.users,
-                    verify=self.runtime.verify,
-                    maximum_requests=self.health_cap,
-                )
-                observers = OwnedEvidenceObservers(
-                    self.runtime.factory(),
-                    evidence_manifest(
-                        self.inputs,
-                        self.documents,
-                        self.batches,
-                        workload="backlog",
-                        expect_accepted=True,
-                    ),
-                )
-
-                async def health() -> Any:
-                    if self.http is None:
-                        raise RuntimeError("HEALTH_OBSERVER_UNAVAILABLE")
-                    return await read_health(self.http, scope_verified=True)
-
-                async def batch(hook: Callable[[], Awaitable[None]]) -> DocumentBatchResult:
-                    return await self.batch("backlog", hook)
-
-                result_backlog = await run_backlog(
-                    scenario=self.inputs.backlog_mode,
-                    planned_documents=sum(d.workload == "backlog" for d in self.inputs.documents),
-                    callbacks=BacklogCallbacks(
-                        current_worker=self.runtime.current_document_worker,
-                        read_health=health,
-                        stop_worker=self.runtime.stop_document_worker,
-                        start_worker=self.runtime.start_document_worker,
-                        run_documents=batch,
-                        read_claim=observers.read_claim,
-                        verify_offline_documents=observers.verify_offline_documents,
-                        verify_recovery=observers.verify_recovery,
-                    ),
-                    # Registration uses the declared phase ceiling. The enclosing
-                    # timeout and every document call still use the actual global
-                    # remainder; rounding below 180/600 must not invalidate it.
-                    limits=BacklogLimits(
-                        maximum_total_seconds=self.profile.maximum_duration_seconds
-                    ),
-                    cancel_event=self.cancel,
-                )
-                self.report["backlog"] = result_backlog.to_dict()
-                if result_backlog.outcome != "success" or not result_backlog.task_cleanup_passed:
-                    self.report["failure_codes"].append("backlog_incomplete")
+                await self._run_backlog(self.inputs.backlog_mode)
         self.report["measurement_elapsed_seconds"] = time.perf_counter() - self.started
         # A scheduler can retain partial results after cancellation. The event-loop timer can
         # expire before the higher-resolution elapsed clock reaches the published duration.
@@ -550,16 +470,8 @@ async def execute_services(
                 report["initial_document_health"] = (
                     await wait_document_ready(setup_http, scope_verified=True)
                 ).model_dump(mode="json")
-        environment = {
-            "os": platform.system(),
-            "release": platform.release(),
-            "machine": platform.machine(),
-            "logical_cpus": os.cpu_count(),
-            "python": platform.python_version(),
-            "host_sha256": canonical_hash(platform.node()),
-            "processor": platform.processor(),
-        }
-        packages = {d.metadata["Name"]: d.version for d in importlib.metadata.distributions()}
+        environment = host_environment()
+        packages = installed_package_versions()
         report["environment"], report["runtime_packages"] = environment, packages
         report["identity"] = RunIdentity(
             profile_sha256=profile_sha256(profile),
