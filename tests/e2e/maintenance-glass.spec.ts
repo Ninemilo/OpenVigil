@@ -331,3 +331,76 @@ test("the schedule editor posts the selected version once, preserves failed edit
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(posts).toHaveLength(2);
 });
+
+test("switching work orders isolates drafts and late errors while a write is pending", async ({
+  page,
+}) => {
+  const first = await productionPlan(page, "user-manager");
+  const second = {
+    ...first,
+    id: "PLAN-TEST-B",
+    workOrderId: "WO-TEST-B",
+    turbineId: "WT-992",
+    assignedTeam: "海上二组",
+    updatedAt: new Date(Date.parse(first.updatedAt) + 1000).toISOString(),
+  };
+  await page.route("**/api/maintenance-plans?*", (route) =>
+    route.fulfill({ json: envelope([first, second]) }),
+  );
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const writes: string[] = [];
+  await page.route("**/api/backend/work-orders/*/schedule", async (route) => {
+    const request = route.request();
+    writes.push(new URL(request.url()).pathname);
+    if (writes.length === 1) await pending;
+    await route.fulfill({
+      status: 409,
+      json: { error: { code: "STALE_PLAN", message: "排期版本已过期" } },
+    });
+  });
+  await page.goto("/maintenance");
+  const select = (plan: MaintenancePlan) =>
+    schedule(page)
+      .getByRole("button", { name: `查看 ${plan.workOrderId} 维护计划` })
+      .click();
+  const team = page.getByRole("textbox", { name: "执行班组" });
+  const reason = page.getByRole("textbox", { name: "变更原因" });
+  const submit = page.getByRole("button", { name: "提交排期修订" });
+  const error = page.getByText("排期版本已过期");
+  await expect(team).toHaveValue(first.assignedTeam);
+  await team.fill("工单一临时班组");
+  await reason.fill("核对第一张工单");
+  await submit.click();
+  try {
+    await expect.poll(() => writes.length).toBe(1);
+    await select(second);
+    await expect(team).toHaveValue(second.assignedTeam);
+    await expect(reason).toHaveValue("");
+    await expect(team).toBeDisabled();
+    await select(first);
+    await expect(team).toBeDisabled();
+    await select(second);
+  } finally {
+    release();
+  }
+  await expect(team).toBeEnabled();
+  await expect(error).toHaveCount(0);
+  await select(first);
+  await expect(error).toBeVisible();
+  await select(second);
+  await expect(error).toHaveCount(0);
+  await reason.fill("核对第二张工单");
+  await submit.click();
+  await expect(error).toBeVisible();
+  await expect(reason).toHaveValue("核对第二张工单");
+  await select(first);
+  await expect(error).toHaveCount(0);
+  await expect(reason).toHaveValue("");
+  await expect(team).toHaveValue(first.assignedTeam);
+  expect(writes).toEqual(
+    [first, second].map((plan) => `/api/backend/work-orders/${plan.workOrderId}/schedule`),
+  );
+});

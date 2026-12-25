@@ -497,6 +497,58 @@ async def test_maintenance_weather_selection_is_bounded_deterministic_and_scoped
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("order_status", "plan_status"),
+    [
+        ("scheduled", "at-risk"),
+        ("in_progress", "in-progress"),
+        ("closed", "completed"),
+    ],
+)
+async def test_maintenance_filters_and_projection_agree_when_resources_are_missing(
+    app: FastAPI,
+    client: Any,
+    order_status: str,
+    plan_status: str,
+) -> None:
+    await _seed_operational_view_records(app)
+    async with app.state.session_factory() as session, session.begin():
+        order = await session.get(WorkOrder, "WO-VIEW-001")
+        assert order is not None
+        order.status = order_status
+        order.deadline = None
+        # Isolate the planned interval from the seeded weather windows.
+        order.planned_start = datetime(2042, 1, 1, tzinfo=UTC)
+        await session.flush()
+        plan = build_maintenance_query(
+            dialect_name="sqlite", query=order.id, sort_mode="readiness-desc"
+        )
+        projected = plan.page.add_columns(
+            plan.status_expression, plan.window_expression, plan.readiness_expression
+        )
+        assert (await session.execute(projected)).one() == (order.id, plan_status, "unmatched", 0)
+
+    response = await client.get(
+        "/api/v1/maintenance-plans",
+        params={"q": "WO-VIEW-001", "status": plan_status, "window": "unmatched"},
+    )
+    assert response.status_code == 200, response.text
+    (row,) = response.json()["data"]
+    assert row["workOrderStatus"] == order_status.replace("_", "-")
+    assert row["status"] == plan_status
+    assert row["deadline"] == row["endsAt"]
+    assert row["readinessPercent"] == 0
+    assert row["crew"]["state"] == "untracked"
+    assert [conflict["code"] for conflict in row["conflicts"]] == [
+        "WEATHER_UNMATCHED",
+        "CREW_UNTRACKED",
+        "VESSEL_CONFLICT",
+        "PART_UNTRACKED",
+        "TOOL_UNTRACKED",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_operational_view_fanout_is_bounded_and_query_count_is_constant(
     app: FastAPI,
     client: Any,

@@ -1,180 +1,50 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import type { LegacyColumnDef } from "@tanstack/react-table/legacy";
 import {
   AlertTriangle,
-  ArrowRight,
   ArrowDown,
-  ArrowUp,
-  ChevronDown,
+  ArrowRight,
   CalendarDays,
   CheckCircle2,
-  ChevronRight,
   CircleGauge,
-  Clock3,
   Copy,
-  Waves,
   FilterX,
   Package,
   Search,
-  Ship,
-  UsersRound,
-  Wrench,
+  Waves,
 } from "lucide-react";
-import { StatusBadge, type StatusTone } from "@/components/data-display/status-badge";
 import { DataTable } from "@/components/data-display/data-table";
+import { StatusBadge } from "@/components/data-display/status-badge";
 import { AppShell } from "@/components/layout/app-shell";
-import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
 import { PageHeader } from "@/components/layout/page-header";
-import { Button, Card, CardHeader, EmptyState, Progress } from "@/components/ui/primitives";
-import { apiGet, apiPost } from "@/lib/api-client";
-import {
-  createMaintenancePlans,
-  maintenancePlanMeta,
-  maintenancePlanTeamFacets,
-  type MaintenancePlan,
-  type MaintenancePlanStatus,
-  type MaintenancePlanWindowState,
-  type MaintenanceResourceRef,
-} from "@/lib/maintenance-plan-data";
-import type { RiskLevel } from "@/lib/types";
-import { useDemoWorkflow } from "@/lib/use-demo-workflow";
+import { useOpenVigilIdentity } from "@/components/providers/identity-provider";
+import { Button, EmptyState } from "@/components/ui/primitives";
+import { featuredWorkOrderId } from "@/lib/maintenance-plan-data";
+import { hasCriticalConflict, isActivePlan } from "@/lib/maintenance-plans/assessment";
+import type { MaintenancePlan } from "@/lib/maintenance-plans/contracts";
+import { maintenancePlanSearchText } from "@/lib/maintenance-plans/query";
 import type { OpenVigilRuntimeMode } from "@/lib/production-runtime";
+import { PlanCalendar } from "./maintenance-plan-calendar";
+import { PlanDetail } from "./maintenance-plan-detail";
+import {
+  ConflictCount,
+  PlanStatus,
+  formatDate,
+  formatTime,
+  resourceStateLabels,
+  riskLabels,
+  statusLabels,
+  windowLabels,
+  windowTones,
+} from "./maintenance-plan-display";
+import { ScheduleEditor } from "./maintenance-schedule-editor";
+import { defaultPlanFilters, useMaintenancePlans } from "./use-maintenance-plans";
 
 import styles from "./maintenance-plan-page.module.css";
 
 type ViewMode = "calendar" | "list";
-type StatusFilter = "all" | MaintenancePlanStatus;
-type RiskFilter = "all" | RiskLevel;
-type WindowFilter = "all" | MaintenancePlanWindowState;
-
-interface MaintenancePlanResponse {
-  readonly data: readonly MaintenancePlan[];
-  readonly meta: {
-    readonly count: number;
-    readonly total: number;
-    readonly filteredTotal: number;
-    readonly model: {
-      readonly mode: string;
-      readonly deterministic: boolean;
-      readonly readOnly: boolean;
-      readonly notice: string;
-      readonly provenance: readonly string[];
-    };
-    readonly facets?: { readonly teams: ReturnType<typeof maintenancePlanTeamFacets> };
-    readonly workflowPersistence?: string;
-    readonly workflowRevision?: number;
-  };
-}
-
-const featuredWorkOrderId = "WO-20260823-017";
-
-const statusLabels: Readonly<Record<MaintenancePlanStatus, string>> = {
-  "approval-gated": "待审批",
-  ready: "可执行",
-  "at-risk": "存在冲突",
-  "in-progress": "执行中",
-  paused: "已暂停",
-  completed: "已完成",
-};
-
-const statusTones: Readonly<Record<MaintenancePlanStatus, StatusTone>> = {
-  "approval-gated": "warning",
-  ready: "success",
-  "at-risk": "critical",
-  "in-progress": "info",
-  paused: "neutral",
-  completed: "success",
-};
-
-const riskLabels: Readonly<Record<RiskLevel, string>> = {
-  critical: "严重",
-  high: "高",
-  medium: "中",
-  low: "低",
-};
-
-const conflictCodeLabels: Readonly<Record<string, string>> = {
-  APPROVAL_GATE: "审批门禁",
-  HIGH_OPERATIONAL_RISK: "高作业风险",
-  WEATHER_CONDITIONAL: "天气条件受限",
-  WEATHER_UNSAFE: "天气条件不安全",
-  WEATHER_UNMATCHED: "未匹配天气窗口",
-  CREW_CONFLICT: "班组冲突",
-  CREW_UNTRACKED: "班组未纳入台账",
-  VESSEL_CONFLICT: "船舶冲突",
-  TOOL_CONFLICT: "工具冲突",
-  TOOL_UNTRACKED: "工具未纳入台账",
-  PART_SHORTAGE: "备件短缺",
-  PART_UNTRACKED: "备件未纳入台账",
-  RESOURCE_OVERLAP: "资源占用重叠",
-};
-
-const windowLabels: Readonly<Record<MaintenancePlanWindowState, string>> = {
-  suitable: "适宜窗口",
-  conditional: "条件窗口",
-  unsafe: "不可作业",
-  unmatched: "未匹配",
-  "not-required": "无需海况",
-};
-
-const windowTone = (state: MaintenancePlanWindowState): StatusTone =>
-  state === "suitable" || state === "not-required"
-    ? "success"
-    : state === "conditional"
-      ? "warning"
-      : state === "unsafe"
-        ? "critical"
-        : "neutral";
-
-const resourceStateLabels: Readonly<Record<MaintenanceResourceRef["state"], string>> = {
-  confirmed: "已确认",
-  reserved: "已预留",
-  available: "可用",
-  conflict: "冲突",
-  untracked: "台账外",
-};
-
-const resourceTone = (state: MaintenanceResourceRef["state"]): StatusTone =>
-  state === "conflict"
-    ? "critical"
-    : state === "untracked"
-      ? "warning"
-      : state === "available"
-        ? "info"
-        : "success";
-
-const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai",
-  month: "short",
-  day: "numeric",
-  weekday: "short",
-});
-const dateTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-const formatDate = (value: string): string => dateFormatter.format(new Date(value));
-const formatDateTime = (value: string): string => dateTimeFormatter.format(new Date(value));
-const formatTime = (value: string): string => timeFormatter.format(new Date(value));
-const toLocalDateTimeInput = (value: string): string => {
-  const date = new Date(value);
-  const offset = date.getTimezoneOffset() * 60_000;
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
-};
 
 const planColumns: readonly LegacyColumnDef<MaintenancePlan, unknown>[] = [
   {
@@ -221,7 +91,7 @@ const planColumns: readonly LegacyColumnDef<MaintenancePlan, unknown>[] = [
     header: "海况窗口",
     accessorFn: (plan) => plan.weather.state,
     cell: ({ row }) => (
-      <span data-tone={windowTone(row.original.weather.state)}>
+      <span data-tone={windowTones[row.original.weather.state]}>
         {windowLabels[row.original.weather.state]}
       </span>
     ),
@@ -240,456 +110,72 @@ const planColumns: readonly LegacyColumnDef<MaintenancePlan, unknown>[] = [
   { accessorKey: "status", header: "状态", cell: ({ row }) => <PlanStatus plan={row.original} /> },
 ];
 
-function PlanStatus({ plan }: { plan: MaintenancePlan }) {
-  return (
-    <StatusBadge
-      value={plan.status}
-      label={statusLabels[plan.status]}
-      tone={statusTones[plan.status]}
-    />
+function PlanSummary({ plans }: { plans: readonly MaintenancePlan[] }) {
+  const activePlans = plans.filter(isActivePlan).length;
+  const conflictPlans = plans.filter(hasCriticalConflict).length;
+  const averageReadiness = plans.length
+    ? Math.round(plans.reduce((total, plan) => total + plan.readinessPercent, 0) / plans.length)
+    : 0;
+  const nextSafeWindow = plans.find(
+    (plan) => plan.weather.state === "suitable" && plan.status !== "completed",
   );
-}
 
-function ConflictCount({ plan }: { plan: MaintenancePlan }) {
   return (
-    <span
-      className={styles.conflictCount}
-      data-critical={plan.conflicts.some((item) => item.severity === "critical")}
-    >
-      <AlertTriangle size={11} />
-      {plan.conflicts.length}
-    </span>
-  );
-}
-
-function ResourceState({ state }: { state: MaintenanceResourceRef["state"] }) {
-  return (
-    <StatusBadge
-      value={state}
-      label={resourceStateLabels[state]}
-      tone={resourceTone(state)}
-      compact
-    />
-  );
-}
-function ResourceRows({
-  icon,
-  title,
-  items,
-  empty,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  items: readonly MaintenanceResourceRef[];
-  empty: string;
-}) {
-  return (
-    <section className={styles.resourceSection} aria-label={title}>
-      {items.length ? (
-        items.map((item) => (
-          <div key={item.id + "-" + item.label}>
-            <div>
-              <strong>
-                {icon}
-                {item.label}
-              </strong>
-              <small>{item.detail}</small>
-            </div>
-            <ResourceState state={item.state} />
-          </div>
-        ))
-      ) : (
-        <div>
-          <strong>
-            {icon}
-            {title}
-          </strong>
-          <small>{empty}</small>
-        </div>
-      )}
-    </section>
-  );
-}
-
-function Equipment({ plan }: { plan: MaintenancePlan }) {
-  const resources = [...plan.spareParts, ...plan.tools];
-  const states = new Set(resources.map((item) => item.state));
-  const state = states.has("conflict")
-    ? "conflict"
-    : states.has("untracked")
-      ? "untracked"
-      : states.size === 1
-        ? resources[0].state
-        : null;
-  return (
-    <details className={styles.equipment}>
-      <summary>
+    <section className={styles.metricGrid} aria-label="维护计划摘要">
+      <article className="card">
+        <CalendarDays size={16} />
         <span>
-          <strong>
-            <Wrench size={14} />
-            备件与专用工具
-          </strong>
-          <small>
-            {plan.spareParts.length} 项备件 · {plan.tools.length} 项工具 · 查看清单
-          </small>
+          <small>筛选计划</small>
+          <strong>{plans.length}</strong>
         </span>
-        {state ? <ResourceState state={state} /> : null}
-        <ChevronDown size={14} />
-      </summary>
-      <ResourceRows
-        icon={<Package size={14} />}
-        title="备件"
-        items={plan.spareParts}
-        empty="本次计划无备件需求"
-      />
-      <ResourceRows
-        icon={<Wrench size={14} />}
-        title="工具"
-        items={plan.tools}
-        empty="本次计划无专业工具需求"
-      />
-    </details>
-  );
-}
-
-function PlanCard({
-  plan,
-  selected,
-  onSelect,
-}: {
-  plan: MaintenancePlan;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <>
-      <button
-        type="button"
-        className={styles.planCard}
-        data-selected={selected}
-        onClick={onSelect}
-        aria-pressed={selected}
-        aria-label={`查看 ${plan.workOrderId} 维护计划`}
-      >
-        <span className={styles.cardHeader}>
-          <strong>{plan.turbineId}</strong>
-          <PlanStatus plan={plan} />
+      </article>
+      <article className="card">
+        <CheckCircle2 size={16} />
+        <span>
+          <small>可执行 / 执行中</small>
+          <strong>{activePlans}</strong>
         </span>
-        <span className={styles.cardTitle}>{plan.issue}</span>
-        <span className={styles.cardTime}>
-          <Clock3 size={11} /> {formatTime(plan.startsAt)}–{formatTime(plan.endsAt)} ·{" "}
-          {plan.durationHours}h
+      </article>
+      <article className="card" data-tone={conflictPlans ? "critical" : "success"}>
+        <AlertTriangle size={16} />
+        <span>
+          <small>关键冲突</small>
+          <strong>{conflictPlans}</strong>
         </span>
-        <span className={styles.cardMeta}>
-          <span>{plan.crew.label}</span>
-          <span data-tone={windowTone(plan.weather.state)}>{windowLabels[plan.weather.state]}</span>
+      </article>
+      <article className="card">
+        <CircleGauge size={16} />
+        <span>
+          <small>平均就绪度</small>
+          <strong>{averageReadiness}%</strong>
         </span>
-        <span className={styles.cardFooter}>
-          <span className={styles.readinessMini}>就绪 {plan.readinessPercent}%</span>
-          <ConflictCount plan={plan} />
+      </article>
+      <article className="card" data-tone={nextSafeWindow ? "success" : undefined}>
+        <Waves size={16} />
+        <span>
+          <small>下一安全窗口</small>
+          <strong>{nextSafeWindow ? formatDate(nextSafeWindow.startsAt) : "—"}</strong>
         </span>
-      </button>
-      {selected ? (
-        <a className={styles.compactLink} href="#selected-plan">
-          查看 {plan.turbineId} 计划详情 <ArrowDown size={14} />
-        </a>
-      ) : null}
-    </>
-  );
-}
-
-function PlanDetail({
-  plan,
-  runtimeMode,
-}: {
-  plan: MaintenancePlan;
-  runtimeMode: OpenVigilRuntimeMode;
-}) {
-  const criticalConflicts = plan.conflicts.some((item) => item.severity === "critical");
-  const readinessTone = criticalConflicts
-    ? "critical"
-    : plan.readinessPercent >= 85
-      ? "success"
-      : "warning";
-  const orderUrl = `/work-orders?workOrder=${encodeURIComponent(plan.workOrderId)}`;
-  const { can } = useOpenVigilIdentity();
-  return (
-    <aside
-      className={styles.detailPanel}
-      id="selected-plan"
-      aria-label={`${plan.workOrderId} 计划详情`}
-    >
-      <Card className={styles.inspector}>
-        <header className={styles.detailHeader}>
-          <div>
-            <span>已选计划 · {runtimeMode === "production" ? "权威排程" : "只读"}</span>
-            <h2>{plan.turbineId}</h2>
-            <p>{plan.issue}</p>
-          </div>
-          <PlanStatus plan={plan} />
-        </header>
-        <div className={styles.detailSchedule}>
-          <span>
-            <small>计划时段 · {formatDate(plan.startsAt)}</small>
-            <strong>
-              {formatTime(plan.startsAt)}–
-              {formatDate(plan.endsAt) === formatDate(plan.startsAt)
-                ? formatTime(plan.endsAt)
-                : formatDateTime(plan.endsAt)}
-            </strong>
-          </span>
-          <span>
-            <small>关联工单</small>
-            <a href={orderUrl} className="mono">
-              {plan.workOrderId}
-            </a>
-          </span>
-        </div>
-        <div className={styles.readinessBlock} data-tone={readinessTone}>
-          <span>
-            资源就绪度<strong>{plan.readinessPercent}%</strong>
-          </span>
-          <Progress
-            value={plan.readinessPercent}
-            tone={readinessTone}
-            label={`${plan.workOrderId} 资源就绪度 ${plan.readinessPercent}%`}
-          />
-        </div>
-        <div className={styles.resources}>
-          <section className={styles.weatherBlock}>
-            <header>
-              <strong>
-                <Waves size={14} />
-                天气窗口
-              </strong>
-              <StatusBadge
-                value={plan.weather.state}
-                label={windowLabels[plan.weather.state]}
-                tone={windowTone(plan.weather.state)}
-                compact
-              />
-            </header>
-            {plan.weather.id ? (
-              <div className={styles.weatherMetrics}>
-                <span>
-                  <strong>{plan.weather.windSpeedMps ?? "—"} m/s</strong>
-                  <small>风速</small>
-                </span>
-                <span>
-                  <strong>{plan.weather.waveHeightM ?? "—"} m</strong>
-                  <small>浪高</small>
-                </span>
-                <span>
-                  <strong>{plan.weather.visibilityKm ?? "—"} km</strong>
-                  <small>能见度</small>
-                </span>
-              </div>
-            ) : (
-              <p>{plan.weather.reason}</p>
-            )}
-          </section>
-          <ResourceRows
-            icon={<UsersRound size={14} />}
-            title="维护班组"
-            items={[plan.crew]}
-            empty="未指定班组"
-          />
-          <ResourceRows
-            icon={<Ship size={14} />}
-            title="作业船舶"
-            items={plan.vessels}
-            empty="远程任务或历史工单无需船舶"
-          />
-          <Equipment plan={plan} />
-        </div>
-        <a className="button button--primary button--md" href={orderUrl}>
-          在工单中心查看 {plan.workOrderId} <ArrowRight size={14} />
-        </a>
-      </Card>
-      <section className={`card ${styles.conflictSection}`}>
-        <header>
-          <strong>
-            <AlertTriangle size={14} />
-            冲突与风险 · {plan.conflicts.length}
-          </strong>
-          <span>
-            {riskLabels[plan.risk]}风险 · 任务完成 {plan.taskProgressPercent}%
-          </span>
-        </header>
-        {plan.weather.id ? <p>{plan.weather.reason}</p> : null}
-        {plan.conflicts.length ? (
-          <ul>
-            {plan.conflicts.map((conflict) => (
-              <li key={`${conflict.code}-${conflict.message}`} data-severity={conflict.severity}>
-                <span />
-                <div>
-                  <strong>{conflictCodeLabels[conflict.code] ?? conflict.code}</strong>
-                  <p>{conflict.message}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className={styles.noConflict}>
-            <CheckCircle2 size={14} /> 未发现资源或窗口冲突
-          </p>
-        )}
-        {can("view.assets") ? (
-          <a
-            className="button button--secondary button--sm"
-            href={`/turbines/${encodeURIComponent(plan.turbineId)}`}
-          >
-            查看机组 <ChevronRight size={13} />
-          </a>
-        ) : null}
-      </section>
-      <a className={styles.compactLink} href="#maintenance-schedule">
-        <ArrowUp size={14} />
-        返回维护排程
-      </a>
-    </aside>
+      </article>
+    </section>
   );
 }
 
 export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRuntimeMode }) {
   const { can } = useOpenVigilIdentity();
-  const workflow = useDemoWorkflow();
   const isProduction = runtimeMode === "production";
   const [view, setView] = useState<ViewMode>("calendar");
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<StatusFilter>("all");
-  const [risk, setRisk] = useState<RiskFilter>("all");
-  const [team, setTeam] = useState("all");
-  const [windowState, setWindowState] = useState<WindowFilter>("all");
+  const [filters, setFilters] = useState(defaultPlanFilters);
+  const { query, status, risk, team, windowState } = filters;
+  const { planQuery, visiblePlans, teamFacets, hasFilters, sourceLabel } = useMaintenancePlans(
+    runtimeMode,
+    filters,
+  );
   const [selectedId, setSelectedId] = useState<string | null>(
     isProduction ? null : featuredWorkOrderId,
   );
-  const [scheduleStart, setScheduleStart] = useState("");
-  const [scheduleDeadline, setScheduleDeadline] = useState("");
-  const [scheduleTeam, setScheduleTeam] = useState("");
-  const [scheduleReason, setScheduleReason] = useState("");
-  const queryClient = useQueryClient();
-
-  const currentPlans = useMemo(
-    () =>
-      createMaintenancePlans({
-        featuredWorkOrderStatus: workflow.workOrderStatus,
-        featuredCompletedTaskIds: workflow.completedTaskIds,
-      }),
-    [workflow.completedTaskIds, workflow.workOrderStatus],
-  );
-
-  const endpoint = useMemo(() => {
-    const params = new URLSearchParams({ sort: "start-asc", limit: "50" });
-    if (query.trim()) params.set("q", query.trim());
-    if (status !== "all") params.set("status", status);
-    if (risk !== "all") params.set("risk", risk);
-    if (team !== "all") params.set("team", team);
-    if (windowState !== "all") params.set("window", windowState);
-    return `/api/maintenance-plans?${params.toString()}`;
-  }, [query, risk, status, team, windowState]);
-
-  const planQuery = useQuery({
-    queryKey: ["maintenance-plans", runtimeMode, endpoint],
-    queryFn: ({ signal }) => apiGet<MaintenancePlanResponse>(endpoint, signal),
-    initialData: {
-      data: isProduction ? [] : currentPlans,
-      meta: {
-        count: isProduction ? 0 : currentPlans.length,
-        total: isProduction ? 0 : currentPlans.length,
-        filteredTotal: isProduction ? 0 : currentPlans.length,
-        model: maintenancePlanMeta,
-      },
-    },
-    initialDataUpdatedAt: 0,
-    staleTime: 0,
-  });
-
-  const visiblePlans = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    const featured = currentPlans.find((plan) => plan.workOrderId === featuredWorkOrderId);
-    return planQuery.data.data
-      .map((plan) =>
-        !isProduction && plan.workOrderId === featuredWorkOrderId && featured ? featured : plan,
-      )
-      .filter(
-        (plan) =>
-          (!normalized ||
-            `${plan.id} ${plan.workOrderId} ${plan.turbineId} ${plan.issue} ${plan.assignedTeam}`
-              .toLowerCase()
-              .includes(normalized)) &&
-          (status === "all" || plan.status === status) &&
-          (risk === "all" || plan.risk === risk) &&
-          (team === "all" || plan.teamKey === team) &&
-          (windowState === "all" || plan.weather.state === windowState),
-      );
-  }, [currentPlans, isProduction, planQuery.data.data, query, risk, status, team, windowState]);
-
-  const teamFacets = useMemo(
-    () => planQuery.data.meta.facets?.teams ?? maintenancePlanTeamFacets(planQuery.data.data),
-    [planQuery.data],
-  );
-
   const selectedPlan =
     visiblePlans.find((plan) => plan.workOrderId === selectedId) ?? visiblePlans[0] ?? null;
-  useEffect(() => {
-    if (!selectedPlan || !isProduction) return;
-    const timer = window.setTimeout(() => {
-      setScheduleStart(toLocalDateTimeInput(selectedPlan.startsAt));
-      setScheduleDeadline(toLocalDateTimeInput(selectedPlan.deadline));
-      setScheduleTeam(selectedPlan.assignedTeam ?? "");
-      setScheduleReason("");
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [isProduction, selectedPlan]);
-  const scheduleMutation = useMutation({
-    mutationFn: () => {
-      if (!selectedPlan) throw new Error("请选择需要调整的工单计划。");
-      return apiPost(
-        `/api/backend/work-orders/${encodeURIComponent(selectedPlan.workOrderId)}/schedule`,
-        {
-          planned_start: new Date(scheduleStart).toISOString(),
-          deadline: new Date(scheduleDeadline).toISOString(),
-          assigned_team: scheduleTeam.trim() || null,
-          expected_updated_at: selectedPlan.updatedAt,
-          reason: scheduleReason.trim(),
-        },
-      );
-    },
-    onSuccess: async () => {
-      setScheduleReason("");
-      await queryClient.invalidateQueries({ queryKey: ["maintenance-plans"] });
-    },
-  });
-  const calendarDays = useMemo(
-    () => [...new Set(visiblePlans.map((plan) => plan.dayKey))].sort(),
-    [visiblePlans],
-  );
-  const activePlans = visiblePlans.filter((plan) =>
-    ["ready", "at-risk", "in-progress"].includes(plan.status),
-  ).length;
-  const conflictPlans = visiblePlans.filter((plan) =>
-    plan.conflicts.some((conflict) => conflict.severity === "critical"),
-  ).length;
-  const averageReadiness = visiblePlans.length
-    ? Math.round(
-        visiblePlans.reduce((total, plan) => total + plan.readinessPercent, 0) /
-          visiblePlans.length,
-      )
-    : 0;
-  const nextSafeWindow = visiblePlans.find(
-    (plan) => plan.weather.state === "suitable" && plan.status !== "completed",
-  );
-  const hasFilters =
-    Boolean(query) || status !== "all" || risk !== "all" || team !== "all" || windowState !== "all";
-
-  const resetFilters = () => {
-    setQuery("");
-    setStatus("all");
-    setRisk("all");
-    setTeam("all");
-    setWindowState("all");
-  };
 
   return (
     <AppShell runtimeMode={runtimeMode} activePath="/maintenance">
@@ -744,43 +230,7 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
           </div>
         ) : null}
 
-        <section className={styles.metricGrid} aria-label="维护计划摘要">
-          <article className="card">
-            <CalendarDays size={16} />
-            <span>
-              <small>筛选计划</small>
-              <strong>{visiblePlans.length}</strong>
-            </span>
-          </article>
-          <article className="card">
-            <CheckCircle2 size={16} />
-            <span>
-              <small>可执行 / 执行中</small>
-              <strong>{activePlans}</strong>
-            </span>
-          </article>
-          <article className="card" data-tone={conflictPlans ? "critical" : "success"}>
-            <AlertTriangle size={16} />
-            <span>
-              <small>关键冲突</small>
-              <strong>{conflictPlans}</strong>
-            </span>
-          </article>
-          <article className="card">
-            <CircleGauge size={16} />
-            <span>
-              <small>平均就绪度</small>
-              <strong>{averageReadiness}%</strong>
-            </span>
-          </article>
-          <article className="card" data-tone={nextSafeWindow ? "success" : undefined}>
-            <Waves size={16} />
-            <span>
-              <small>下一安全窗口</small>
-              <strong>{nextSafeWindow ? formatDate(nextSafeWindow.startsAt) : "—"}</strong>
-            </span>
-          </article>
-        </section>
+        <PlanSummary plans={visiblePlans} />
 
         <section className={`card ${styles.toolbar}`} aria-label="维护计划筛选">
           <label className={styles.searchBox}>
@@ -790,7 +240,7 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
               type="search"
               maxLength={100}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => setFilters({ ...filters, query: event.target.value })}
               placeholder="搜索机组、工单、班组或作业内容..."
             />
           </label>
@@ -799,7 +249,9 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
               <span>状态</span>
               <select
                 value={status}
-                onChange={(event) => setStatus(event.target.value as StatusFilter)}
+                onChange={(event) =>
+                  setFilters({ ...filters, status: event.target.value as typeof status })
+                }
               >
                 <option value="all">全部状态</option>
                 {Object.entries(statusLabels).map(([value, label]) => (
@@ -811,7 +263,12 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
             </label>
             <label>
               <span>风险</span>
-              <select value={risk} onChange={(event) => setRisk(event.target.value as RiskFilter)}>
+              <select
+                value={risk}
+                onChange={(event) =>
+                  setFilters({ ...filters, risk: event.target.value as typeof risk })
+                }
+              >
                 <option value="all">全部风险</option>
                 {Object.entries(riskLabels).map(([value, label]) => (
                   <option key={value} value={value}>
@@ -822,7 +279,10 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
             </label>
             <label>
               <span>班组</span>
-              <select value={team} onChange={(event) => setTeam(event.target.value)}>
+              <select
+                value={team}
+                onChange={(event) => setFilters({ ...filters, team: event.target.value })}
+              >
                 <option value="all">全部班组</option>
                 {team !== "all" && !teamFacets.some((facet) => facet.value === team) ? (
                   <option value={team}>{team}</option>
@@ -838,7 +298,9 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
               <span>窗口</span>
               <select
                 value={windowState}
-                onChange={(event) => setWindowState(event.target.value as WindowFilter)}
+                onChange={(event) =>
+                  setFilters({ ...filters, windowState: event.target.value as typeof windowState })
+                }
               >
                 <option value="all">全部窗口</option>
                 {Object.entries(windowLabels).map(([value, label]) => (
@@ -851,7 +313,7 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
             <button
               type="button"
               className={styles.resetButton}
-              onClick={resetFilters}
+              onClick={() => setFilters(defaultPlanFilters)}
               disabled={!hasFilters}
             >
               <FilterX size={14} /> 清除
@@ -871,66 +333,8 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
           </div>
         </section>
 
-        {isProduction && selectedPlan && !selectedPlan.readOnly && can("work_order.schedule") ? (
-          <Card className={styles.scheduleEditor}>
-            <CardHeader
-              eyebrow="受治理排期写入"
-              title={`调整 ${selectedPlan.workOrderId}`}
-              description="后端使用工单更新时间进行 CAS 校验，并要求新的起止时间完全落在合规天气窗口内；变更会进入领域事件与 EAM Outbox。"
-            />
-            <fieldset
-              disabled={scheduleMutation.isPending || planQuery.isError}
-              aria-label="调整工单排期"
-            >
-              <label>
-                <span>计划开始</span>
-                <input
-                  type="datetime-local"
-                  value={scheduleStart}
-                  onChange={(event) => setScheduleStart(event.target.value)}
-                />
-              </label>
-              <label>
-                <span>截止时间</span>
-                <input
-                  type="datetime-local"
-                  value={scheduleDeadline}
-                  onChange={(event) => setScheduleDeadline(event.target.value)}
-                />
-              </label>
-              <label>
-                <span>执行班组</span>
-                <input
-                  value={scheduleTeam}
-                  onChange={(event) => setScheduleTeam(event.target.value)}
-                />
-              </label>
-              <label>
-                <span>变更原因</span>
-                <input
-                  value={scheduleReason}
-                  onChange={(event) => setScheduleReason(event.target.value)}
-                  placeholder="说明天气、资源或安全约束变化"
-                />
-              </label>
-              <Button
-                variant="primary"
-                loading={scheduleMutation.isPending}
-                disabled={
-                  !scheduleStart ||
-                  !scheduleDeadline ||
-                  scheduleReason.trim().length < 3 ||
-                  Date.parse(scheduleStart) >= Date.parse(scheduleDeadline)
-                }
-                onClick={() => scheduleMutation.mutate()}
-              >
-                提交排期修订
-              </Button>
-            </fieldset>
-            {scheduleMutation.error instanceof Error ? (
-              <p role="alert">{scheduleMutation.error.message}</p>
-            ) : null}
-          </Card>
+        {isProduction && can("work_order.schedule") ? (
+          <ScheduleEditor plan={selectedPlan} readFailed={planQuery.isError} />
         ) : null}
 
         <div className={styles.workspace}>
@@ -977,29 +381,11 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
                 }
               />
             ) : view === "calendar" ? (
-              <div className={styles.calendarGrid}>
-                {calendarDays.map((day) => {
-                  const dayPlans = visiblePlans.filter((plan) => plan.dayKey === day);
-                  return (
-                    <section key={day} className={styles.dayColumn}>
-                      <header>
-                        <strong>{formatDate(`${day}T12:00:00+08:00`)}</strong>
-                        <span>{dayPlans.length} 项</span>
-                      </header>
-                      <div>
-                        {dayPlans.map((plan) => (
-                          <PlanCard
-                            key={plan.id}
-                            plan={plan}
-                            selected={selectedPlan?.id === plan.id}
-                            onSelect={() => setSelectedId(plan.workOrderId)}
-                          />
-                        ))}
-                      </div>
-                    </section>
-                  );
-                })}
-              </div>
+              <PlanCalendar
+                plans={visiblePlans}
+                selectedId={selectedPlan?.id}
+                onSelect={setSelectedId}
+              />
             ) : (
               <div className={styles.tableScroll}>
                 <DataTable
@@ -1012,9 +398,7 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
                   onRowActivate={(plan) => setSelectedId(plan.workOrderId)}
                   initialSorting={[{ id: "startsAt", desc: false }]}
                   pageSize={6}
-                  searchTextForRow={(plan) =>
-                    `${plan.id} ${plan.workOrderId} ${plan.turbineId} ${plan.issue} ${plan.assignedTeam}`
-                  }
+                  searchTextForRow={maintenancePlanSearchText}
                   searchPlaceholder="在当前计划清单内搜索…"
                   bulkActions={[
                     {
@@ -1059,11 +443,7 @@ export function MaintenancePlanPage({ runtimeMode }: { runtimeMode: OpenVigilRun
           aria-label={isProduction ? "生产排程来源" : "演示数据声明"}
         >
           <strong>{isProduction ? "受治理生产排程" : "确定性演示排程"}</strong>
-          <span>
-            {isProduction
-              ? "PostgreSQL 工单 / 资源 / 天气"
-              : `${workflow.persistence === "d1" ? "D1 持久化" : "本机内存"} · 修订 ${workflow.serverRevision}`}
-          </span>
+          <span>{sourceLabel}</span>
           {!isProduction || planQuery.dataUpdatedAt ? (
             <span>{planQuery.data.meta.model.notice}</span>
           ) : null}

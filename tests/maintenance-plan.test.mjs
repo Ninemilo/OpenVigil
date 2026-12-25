@@ -92,9 +92,44 @@ test("maintenance plan API applies exact filters and deterministic sorting", asy
   );
 });
 
+test("demo filters preserve the supplied team spelling and the full set of facets", async () => {
+  const all = await fetchJson("/api/maintenance-plans");
+  const filters = new URLSearchParams({
+    q: "  wT-023 ",
+    status: " Approval-Gated ",
+    team: " Crew-Offshore-02 ",
+    risk: "HIGH",
+    window: "Suitable",
+  });
+  const path = `/api/maintenance-plans?${filters}`;
+  const filtered = await fetchJson(path);
+  assert.deepEqual(
+    filtered.data.map((plan) => plan.workOrderId),
+    ["WO-20260823-017"],
+  );
+  assert.deepEqual(filtered.meta.filters, {
+    query: "wt-023",
+    status: "approval-gated",
+    team: "Crew-Offshore-02",
+    risk: "high",
+    window: "suitable",
+  });
+  assert.deepEqual(filtered.meta.facets, all.meta.facets);
+
+  const emptyPage = await fetchJson(`${path}&offset=1`);
+  assert.deepEqual(emptyPage.data, []);
+  assert.equal(emptyPage.meta.count, 0);
+  assert.equal(emptyPage.meta.total, all.data.length);
+  assert.equal(emptyPage.meta.filteredTotal, 1);
+  const blank = await fetchJson("/api/maintenance-plans?q=&status=&risk=&team=&window=");
+  assert.deepEqual(blank.data, all.data);
+  assert.deepEqual(blank.meta.filters, { query: null, status: "", risk: "", team: "", window: "" });
+});
+
 test("maintenance plan API rejects unsupported filters, sorts, teams, and pagination", async () => {
   const cases = [
     ["/api/maintenance-plans?status=queued", "INVALID_STATUS"],
+    ["/api/maintenance-plans?status=all", "INVALID_STATUS"],
     ["/api/maintenance-plans?risk=urgent", "INVALID_RISK"],
     ["/api/maintenance-plans?window=storm", "INVALID_WINDOW"],
     ["/api/maintenance-plans?team=missing", "INVALID_TEAM"],

@@ -72,6 +72,10 @@ Demo D1 and production PostgreSQL are intentionally separate bounded contexts. D
 
 `components/pages/mission-center-page.tsx` owns Mission queries, runtime health, filters and page composition. `mission-center-views.tsx` owns card/list/timeline presentation and CSV columns; `mission-center-support.ts` owns their status catalog and formatting; `mission-create-drawer.tsx` owns the existing controlled creation form and command lifecycle.
 
+`components/pages/maintenance-plan-page.tsx` coordinates filters, selection and the shared ledger. `use-maintenance-plans.ts` loads plans and applies local workflow changes only in Demo mode. `maintenance-schedule-editor.tsx` associates edits and errors with the submitted work order and revision. The calendar receives the selected ID and the detail panel receives the corresponding plan.
+
+`lib/maintenance-plan-data.ts` assembles the Demo schedule and preserves its public exports. The modules in `lib/maintenance-plans/` accept explicit inputs for weather, resource matching and conflict assessment. The Demo API and the page share search and filtering logic in `query.ts`. Production uses the FastAPI query and reservation rules.
+
 `lib/index.ts` is a compatibility-only re-export facade; application runtime modules import their domain owners directly. Global CSS keeps one stable `app/globals.css` entry and imports numerically ordered modules (the generated inventory above is authoritative) from `app/styles/`, preserving the original selector order while separating foundations, shell/shared UI and page families.
 
 TanStack Query owns production query lifecycle. Zustand and the demo workflow helpers are used for local/demo interaction state. Three.js is confined to the digital-twin viewer; ECharts is used for operational charts.
@@ -103,6 +107,7 @@ The backend package is `backend/src/windops_backend/`:
 - `main.py`: application/lifespan, middleware, error envelopes, metrics and router registration.
 - `api/`: HTTP transport, authentication dependencies and response serialization.
 - `services/`: domain operations, idempotent commands, reports and integrations. Broad read/model services expose stable facade modules while contracts, queries, command transactions, inference and serialization live in bounded owner modules (`operational_*`, `benchmark_catalog_*`, `benchmark_metadata_*` and `model_*`).
+- `services/operational_maintenance.py` selects authorized work orders and loads the related records for each page. `operational_maintenance_rules.py` builds response rows without a database session. Both use the same resource requirements, status groups and readiness penalty.
 - `agents/`: governed reasoning and review orchestration; embedding providers/vector primitives are isolated in `embeddings.py`, while governed SQL tool execution remains in `tools.py`.
 - `agents/reasoning.py`: compatibility exports and provider selection. `reasoning_schema.py` owns the public prompt and response schemas, `reasoning_evaluation.py` owns output governance, and `reasoning_deterministic.py` / `reasoning_litellm.py` own provider execution. Shared review schemas, provider contracts and errors live in `reasoning_contracts.py`; existing imports retain the owning objects.
 - `knowledge_graph/`: Neo4j projection/query layer.

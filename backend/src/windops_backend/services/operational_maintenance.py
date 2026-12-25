@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import (
+    Select,
     case,
     exists,
     func,
@@ -24,41 +24,40 @@ from windops_backend.models import (
     WorkOrder,
 )
 from windops_backend.services.operational_contracts import (
+    DIAGNOSIS_EVIDENCE_PER_MISSION_LIMIT,
+    DIAGNOSIS_EXECUTIONS_PER_MISSION_LIMIT,
+    DIAGNOSIS_RISK_PRIORITY,
+    MAINTENANCE_RESOURCES_PER_MISSION_TYPE_LIMIT,
+    MAINTENANCE_WEATHER_PER_WORK_ORDER_LIMIT,
     MaintenanceQueryPlan,
     OperationalPage,
     _maintenance_related_data_boundaries,
-    _risk,
+)
+from windops_backend.services.operational_maintenance_rules import (
+    COMPLETED_STATUSES,
+    IN_PROGRESS_STATUSES,
+    READINESS_PENALTY,
+    REQUIRED_RESOURCES,
+    maintenance_plan_row,
+)
+from windops_backend.services.operational_maintenance_rules import (
+    _resource_ref as _resource_ref,
 )
 from windops_backend.services.operational_related import (
     _bounded_resources_by_mission,
     _task_progress_by_work_order,
 )
 
-# Operational pages are summaries, not ledger exports.  Keep the default page
-# useful while ensuring pathological per-parent fan-out cannot turn one bounded
-# page into an unbounded response.  Full ledgers remain available from their
-# dedicated mission/work-order APIs.
-DIAGNOSIS_EVIDENCE_PER_MISSION_LIMIT = 1
-DIAGNOSIS_EXECUTIONS_PER_MISSION_LIMIT = 1
-MAINTENANCE_RESOURCES_PER_MISSION_TYPE_LIMIT = 1
-MAINTENANCE_WEATHER_PER_WORK_ORDER_LIMIT = 1
-DIAGNOSIS_RISK_PRIORITY = ("critical", "high", "medium", "low")
-
-
-def _resource_ref(resource: Resource | None, *, missing_label: str) -> dict[str, Any]:
-    if resource is None:
-        return {
-            "id": f"missing:{missing_label}",
-            "label": missing_label,
-            "state": "untracked",
-            "detail": "No governed reservation exists for this resource type.",
-        }
-    return {
-        "id": resource.id,
-        "label": resource.name,
-        "state": "reserved" if resource.status == "reserved" else resource.status,
-        "detail": f"Quantity {resource.quantity}; source is the PostgreSQL resource ledger.",
-    }
+__all__ = [
+    "DIAGNOSIS_EVIDENCE_PER_MISSION_LIMIT",
+    "DIAGNOSIS_EXECUTIONS_PER_MISSION_LIMIT",
+    "DIAGNOSIS_RISK_PRIORITY",
+    "MAINTENANCE_RESOURCES_PER_MISSION_TYPE_LIMIT",
+    "MAINTENANCE_WEATHER_PER_WORK_ORDER_LIMIT",
+    "build_maintenance_query",
+    "build_maintenance_weather_query",
+    "maintenance_plan_rows",
+]
 
 
 def _maintenance_risk_expression() -> Any:
@@ -107,6 +106,15 @@ def _maintenance_planned_end_expression(dialect_name: str) -> Any:
     )
 
 
+def _overlapping_weather_ids(planned_end: Any) -> Select[tuple[str]]:
+    """Keep page filters and the suitable-first lookup on the same interval."""
+    return select(WeatherWindow.id).where(
+        WeatherWindow.wind_farm_id == Turbine.wind_farm_id,
+        WeatherWindow.starts_at <= planned_end,
+        WeatherWindow.ends_at >= WorkOrder.planned_start,
+    )
+
+
 def build_maintenance_weather_query(
     *,
     work_order_ids: list[str],
@@ -123,11 +131,7 @@ def build_maintenance_weather_query(
     planned_end_expression = _maintenance_planned_end_expression(dialect_name)
 
     def candidate_id(*, suitable_only: bool) -> Any:
-        statement = select(WeatherWindow.id).where(
-            WeatherWindow.wind_farm_id == Turbine.wind_farm_id,
-            WeatherWindow.starts_at <= planned_end_expression,
-            WeatherWindow.ends_at >= WorkOrder.planned_start,
-        )
+        statement = _overlapping_weather_ids(planned_end_expression)
         if suitable_only:
             statement = statement.where(WeatherWindow.suitable.is_(True))
         return (
@@ -226,47 +230,21 @@ def build_maintenance_query(
     """Build the production maintenance page query for EXPLAIN and execution."""
 
     planned_end_expression = _maintenance_planned_end_expression(dialect_name)
-    resource_presence = {
-        resource_type: _resource_type_exists(resource_type)
-        for resource_type in ("crew", "vessel", "spare_part", "tool")
-    }
-    weather_any = exists(
-        select(WeatherWindow.id).where(
-            WeatherWindow.wind_farm_id == Turbine.wind_farm_id,
-            WeatherWindow.starts_at <= planned_end_expression,
-            WeatherWindow.ends_at >= WorkOrder.planned_start,
-        )
-    )
-    weather_suitable = exists(
-        select(WeatherWindow.id).where(
-            WeatherWindow.wind_farm_id == Turbine.wind_farm_id,
-            WeatherWindow.starts_at <= planned_end_expression,
-            WeatherWindow.ends_at >= WorkOrder.planned_start,
-            WeatherWindow.suitable.is_(True),
-        )
-    )
+    overlapping_weather = _overlapping_weather_ids(planned_end_expression)
+    weather_any = exists(overlapping_weather)
+    weather_suitable = exists(overlapping_weather.where(WeatherWindow.suitable.is_(True)))
     window_expression = case(
         (weather_suitable, "suitable"),
         (weather_any, "unsafe"),
         else_="unmatched",
     )
     conflict_count: Any = case((weather_suitable, 0), else_=1)
-    for present in resource_presence.values():
-        conflict_count = conflict_count + case((present, 0), else_=1)
-    readiness_expression = 100 - 20 * conflict_count
+    for resource_type, _ in REQUIRED_RESOURCES:
+        conflict_count = conflict_count + case((_resource_type_exists(resource_type), 0), else_=1)
+    readiness_expression = 100 - READINESS_PENALTY * conflict_count
     status_expression = case(
-        (
-            WorkOrder.status.in_(
-                ("completed", "closed"),
-            ),
-            "completed",
-        ),
-        (
-            WorkOrder.status.in_(
-                ("in_progress", "in-progress"),
-            ),
-            "in-progress",
-        ),
+        (WorkOrder.status.in_(COMPLETED_STATUSES), "completed"),
+        (WorkOrder.status.in_(IN_PROGRESS_STATUSES), "in-progress"),
         (conflict_count > 0, "at-risk"),
         else_="ready",
     )
@@ -382,18 +360,12 @@ async def maintenance_plan_rows(
         or 0
     )
     work_order_ids = list((await session.scalars(query_plan.page)).all())
-    if not work_order_ids:
-        return OperationalPage(
-            rows=[],
-            total=total,
-            filtered_total=filtered_total,
-            related_data_boundaries=_maintenance_related_data_boundaries(),
-        )
-    work_order_order = {work_order_id: index for index, work_order_id in enumerate(work_order_ids)}
-    work_orders = list(
-        (await session.scalars(select(WorkOrder).where(WorkOrder.id.in_(work_order_ids)))).all()
-    )
-    work_orders.sort(key=lambda work_order: work_order_order[work_order.id])
+    work_orders: list[WorkOrder] = []
+    if work_order_ids:
+        page_position = {order_id: index for index, order_id in enumerate(work_order_ids)}
+        statement = select(WorkOrder).where(WorkOrder.id.in_(work_order_ids))
+        work_orders = list((await session.scalars(statement)).all())
+        work_orders.sort(key=lambda order: page_position[order.id])
     if not work_orders:
         return OperationalPage(
             rows=[],
@@ -425,118 +397,15 @@ async def maintenance_plan_rows(
     }
     result: list[dict[str, Any]] = []
     for work_order in work_orders:
-        turbine = turbines.get(work_order.turbine_id)
-        if turbine is None or work_order.planned_start is None:
-            continue
-        ends_at = work_order.planned_start + timedelta(hours=work_order.estimated_duration_hours)
-        match = weather_by_work_order.get(work_order.id)
-        by_type = resources_by_mission.get(work_order.mission_id, {})
-        task_total, task_completed = task_progress.get(work_order.id, (0, 0))
-        progress = round(task_completed / task_total * 100) if task_total else 0
-        conflicts: list[dict[str, Any]] = []
-        if match is None:
-            conflicts.append(
-                {
-                    "code": "WEATHER_UNMATCHED",
-                    "severity": "critical",
-                    "message": "No governed weather window overlaps the planned execution period.",
-                }
-            )
-        elif not match.suitable:
-            conflicts.append(
-                {
-                    "code": "WEATHER_UNSAFE",
-                    "severity": "critical",
-                    "message": "The overlapping governed weather window is not suitable.",
-                }
-            )
-        for resource_type, conflict_code in (
-            ("crew", "CREW_UNTRACKED"),
-            ("vessel", "VESSEL_CONFLICT"),
-            ("spare_part", "PART_UNTRACKED"),
-            ("tool", "TOOL_UNTRACKED"),
-        ):
-            if not by_type.get(resource_type):
-                conflicts.append(
-                    {
-                        "code": conflict_code,
-                        "severity": "warning",
-                        "message": f"No {resource_type} reservation is linked to the work order.",
-                    }
-                )
-        readiness = max(0, 100 - 20 * len(conflicts))
-        status = "ready"
-        if work_order.status in {"completed", "closed"}:
-            status = "completed"
-        elif work_order.status in {"in_progress", "in-progress"}:
-            status = "in-progress"
-        elif conflicts:
-            status = "at-risk"
-        result.append(
-            {
-                "id": f"PLAN-{work_order.id}",
-                "workOrderId": work_order.id,
-                "turbineId": turbine.id,
-                "turbineHealthScore": turbine.health_score,
-                "issue": work_order.title,
-                "description": work_order.selected_action,
-                "assignedTeam": work_order.assigned_team,
-                "teamKey": work_order.assigned_team,
-                "priority": work_order.priority,
-                "risk": _risk(work_order.priority, turbine.health_score),
-                "workOrderStatus": work_order.status.replace("_", "-"),
-                "status": status,
-                "startsAt": work_order.planned_start,
-                "endsAt": ends_at,
-                "deadline": work_order.deadline or ends_at,
-                "updatedAt": work_order.updated_at,
-                "dayKey": work_order.planned_start.date().isoformat(),
-                "durationHours": work_order.estimated_duration_hours,
-                "taskProgressPercent": progress,
-                "weather": {
-                    "id": match.id if match is not None else None,
-                    "state": (
-                        "suitable"
-                        if match is not None and match.suitable
-                        else "unsafe"
-                        if match is not None
-                        else "unmatched"
-                    ),
-                    "coverage": "full" if match is not None and match.suitable else "none",
-                    "startsAt": match.starts_at if match is not None else None,
-                    "endsAt": match.ends_at if match is not None else None,
-                    "windSpeedMps": match.wind_speed_ms if match is not None else None,
-                    "waveHeightM": match.wave_height_m if match is not None else None,
-                    "visibilityKm": (
-                        match.attributes.get("visibility_km") if match is not None else None
-                    ),
-                    "reason": (
-                        "Governed suitable window selected."
-                        if match is not None and match.suitable
-                        else "No suitable governed window is available."
-                    ),
-                },
-                "crew": _resource_ref(
-                    next(iter(by_type.get("crew", [])), None), missing_label="crew"
-                ),
-                "vessels": [
-                    _resource_ref(item, missing_label="vessel")
-                    for item in by_type.get("vessel", [])
-                ],
-                "spareParts": [
-                    _resource_ref(item, missing_label="spare part")
-                    for item in by_type.get("spare_part", [])
-                ],
-                "tools": [
-                    _resource_ref(item, missing_label="tool") for item in by_type.get("tool", [])
-                ],
-                "readinessPercent": readiness,
-                "conflicts": conflicts,
-                "relatedMissionId": work_order.mission_id,
-                "readOnly": False,
-                "source": "postgresql-governed-schedule",
-            }
+        row = maintenance_plan_row(
+            work_order,
+            turbine=turbines.get(work_order.turbine_id),
+            weather=weather_by_work_order.get(work_order.id),
+            resources=resources_by_mission.get(work_order.mission_id, {}),
+            task_counts=task_progress.get(work_order.id, (0, 0)),
         )
+        if row is not None:
+            result.append(row)
     return OperationalPage(
         rows=result,
         total=total,

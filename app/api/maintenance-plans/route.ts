@@ -2,17 +2,18 @@ import { errorResponse, jsonResponse, parseBoundedInteger } from "@/app/api/_sha
 import { productionMaintenancePlansResponse } from "@/lib/production-adapters/operations";
 import { getProductionBackendConfig } from "@/lib/production-runtime";
 import { readWorkflowForApi } from "@/app/api/_workflow";
+import { createMaintenancePlans, maintenancePlanMeta } from "@/lib/maintenance-plan-data";
 import {
-  createMaintenancePlans,
-  maintenancePlanMeta,
   maintenancePlanRiskLevels,
   maintenancePlanSortModes,
   maintenancePlanStatuses,
-  maintenancePlanTeamFacets,
   maintenancePlanWindowStates,
+} from "@/lib/maintenance-plans/contracts";
+import {
+  filterMaintenancePlans,
+  maintenancePlanTeamFacets,
   sortMaintenancePlans,
-  type MaintenancePlanSortMode,
-} from "@/lib/maintenance-plan-data";
+} from "@/lib/maintenance-plans/query";
 
 const allowedParameters = new Set([
   "q",
@@ -24,6 +25,13 @@ const allowedParameters = new Set([
   "offset",
   "limit",
 ]);
+
+function isOptionalFilter<T extends string>(
+  options: readonly T[],
+  value: string | null,
+): value is T | "" | null {
+  return !value || options.some((option) => option === value);
+}
 
 export async function GET(request: Request): Promise<Response> {
   if (getProductionBackendConfig().mode === "production") {
@@ -43,35 +51,25 @@ export async function GET(request: Request): Promise<Response> {
   const risk = url.searchParams.get("risk")?.trim().toLowerCase() ?? null;
   const team = url.searchParams.get("team")?.trim() ?? null;
   const windowState = url.searchParams.get("window")?.trim().toLowerCase() ?? null;
-  const sort = url.searchParams.get("sort")?.trim().toLowerCase() ?? "start-asc";
+  const requestedSort = url.searchParams.get("sort")?.trim().toLowerCase() ?? "start-asc";
   const offset = parseBoundedInteger(url.searchParams.get("offset"), 0, 0, 500);
   const limit = parseBoundedInteger(url.searchParams.get("limit"), 50, 1, 50);
 
   if (query.length > 100) {
     return errorResponse("INVALID_QUERY", "q must contain at most 100 characters.");
   }
-  if (
-    status &&
-    !maintenancePlanStatuses.includes(status as (typeof maintenancePlanStatuses)[number])
-  ) {
+  if (!isOptionalFilter(maintenancePlanStatuses, status)) {
     return errorResponse("INVALID_STATUS", `Unknown maintenance plan status: ${status}`);
   }
-  if (
-    risk &&
-    !maintenancePlanRiskLevels.includes(risk as (typeof maintenancePlanRiskLevels)[number])
-  ) {
+  if (!isOptionalFilter(maintenancePlanRiskLevels, risk)) {
     return errorResponse("INVALID_RISK", `Unknown maintenance plan risk: ${risk}`);
   }
-  if (
-    windowState &&
-    !maintenancePlanWindowStates.includes(
-      windowState as (typeof maintenancePlanWindowStates)[number],
-    )
-  ) {
+  if (!isOptionalFilter(maintenancePlanWindowStates, windowState)) {
     return errorResponse("INVALID_WINDOW", `Unknown weather window state: ${windowState}`);
   }
-  if (!maintenancePlanSortModes.includes(sort as MaintenancePlanSortMode)) {
-    return errorResponse("INVALID_SORT", `Unknown maintenance plan sort mode: ${sort}`);
+  const sort = maintenancePlanSortModes.find((mode) => mode === requestedSort);
+  if (!sort) {
+    return errorResponse("INVALID_SORT", `Unknown maintenance plan sort mode: ${requestedSort}`);
   }
   if (offset === null || limit === null) {
     return errorResponse("INVALID_PAGINATION", "offset must be 0–500 and limit must be 1–50.");
@@ -85,22 +83,21 @@ export async function GET(request: Request): Promise<Response> {
       .map((task) => task.id),
   });
   const teamFacets = maintenancePlanTeamFacets(plans);
-  if (team && !teamFacets.some((facet) => facet.value.toLowerCase() === team.toLowerCase())) {
+  // The demo API accepts mixed-case team IDs but echoes the submitted spelling in meta.
+  const normalizedTeam = team?.toLowerCase();
+  const teamKey = teamFacets.find((facet) => facet.value.toLowerCase() === normalizedTeam)?.value;
+  if (team && !teamKey) {
     return errorResponse("INVALID_TEAM", `Unknown maintenance team: ${team}`);
   }
 
-  const filtered = plans.filter(
-    (plan) =>
-      (!query ||
-        `${plan.id} ${plan.workOrderId} ${plan.turbineId} ${plan.issue} ${plan.assignedTeam}`
-          .toLowerCase()
-          .includes(query)) &&
-      (!status || plan.status === status) &&
-      (!risk || plan.risk === risk) &&
-      (!team || plan.teamKey.toLowerCase() === team.toLowerCase()) &&
-      (!windowState || plan.weather.state === windowState),
-  );
-  const sorted = sortMaintenancePlans(filtered, sort as MaintenancePlanSortMode);
+  const filtered = filterMaintenancePlans(plans, {
+    query,
+    status: status || null,
+    risk: risk || null,
+    team: teamKey,
+    windowState: windowState || null,
+  });
+  const sorted = sortMaintenancePlans(filtered, sort);
   const data = sorted.slice(offset, offset + limit);
 
   return jsonResponse({

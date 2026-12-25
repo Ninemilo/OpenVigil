@@ -1,4 +1,4 @@
-import { weatherWindows } from "./telemetry-data";
+import { weatherWindows } from "./telemetry-data.ts";
 import type {
   MaintenanceCrew,
   MaintenanceTool,
